@@ -2,6 +2,7 @@
 let autoRefreshTimer = null;
 let currentDetailSignal = null;
 let cloudMode = false;
+let latestFng = null;
 const LOCAL_JOURNAL_KEY = "binance_signal_lab_journal_v1";
 
 function readLocalJournal() {
@@ -55,6 +56,52 @@ function setSourceBadge(mode) {
   document.getElementById("lastUpdate").textContent = new Date().toLocaleTimeString("es-ES");
 }
 
+function setFngBadge(fng) {
+  if (!fng || fng.value === null || fng.value === undefined) return;
+  latestFng = fng;
+  const el = document.getElementById("fngBadge");
+  if (!el) return;
+  const v = fng.value;
+  el.textContent = `Sentimiento: ${v}/100 (${fng.label_es})`;
+  if (v <= 24) el.className = "badge badge-short";
+  else if (v <= 45) el.className = "badge badge-yellow";
+  else if (v >= 75) el.className = "badge badge-long";
+  else el.className = "badge badge-neutral";
+}
+
+function buildIntelHtml(sig, intel) {
+  let html = "";
+  if (intel && (intel.top_ls_ratio !== null || intel.funding_rate_pct !== null)) {
+    const parts = [];
+    if (intel.top_long_pct !== null) {
+      parts.push(`🐋 Ballenas: <strong>${intel.top_long_pct}% LONG</strong> (${intel.top_ls_ratio}x)`);
+    }
+    if (intel.funding_rate_pct !== null) {
+      parts.push(`Funding: <strong>${intel.funding_rate_pct}%</strong>`);
+    }
+    html += `<div class="intel-strip">${parts.join(" · ")}</div>`;
+  }
+
+  // Advertencia automática de Squeeze o Pánico/Euforia extrema
+  const warns = [];
+  if (intel && intel.squeeze_alert === "SHORT_SQUEEZE_RISK" && sig.direction === "SHORT") {
+    warns.push("Riesgo de Short Squeeze (funding negativo / saturación de shorts)");
+  }
+  if (intel && intel.squeeze_alert === "LONG_SQUEEZE_RISK" && sig.direction === "LONG") {
+    warns.push("Riesgo de Long Squeeze (funding muy alto / saturación de longs)");
+  }
+  if (latestFng && latestFng.value <= 15 && sig.direction === "SHORT") {
+    warns.push(`Miedo Extremo (${latestFng.value}/100): alta probabilidad de rebotes bruscos`);
+  }
+  if (latestFng && latestFng.value >= 85 && sig.direction === "LONG") {
+    warns.push(`Codicia Extrema (${latestFng.value}/100): cuidado con toma de ganancias`);
+  }
+  if (warns.length) {
+    html += `<div class="squeeze-warn">⚠️ ${warns.join(" · ")}</div>`;
+  }
+  return html;
+}
+
 function switchTab(tabName) {
   document.querySelectorAll(".tab-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tabName);
@@ -101,6 +148,7 @@ async function runBestSignals() {
     if (!resp.ok) throw new Error(data.detail || "Error buscando mejores señales");
 
     setSourceBadge(data.source_mode);
+    setFngBadge(data.fear_and_greed);
     renderTierGrid("eliteSignalsGrid", "eliteCountPill", data.elite || [], true);
     renderTierGrid("highSignalsGrid", "highCountPill", data.high_quality || [], false);
   } catch (err) {
@@ -177,6 +225,7 @@ function renderTierGrid(gridId, pillId, signals, isElite) {
       </div>
 
       <ul class="confluences">${reasonsHtml}</ul>
+      ${buildIntelHtml(sig, sig.intel)}
 
       <div class="sig-actions">
         <button class="btn btn-secondary btn-sm btn-chart-open">Gráfico</button>
@@ -289,6 +338,7 @@ function renderActiveSignals(signals) {
       </div>
 
       <ul class="confluences">${reasonsHtml}</ul>
+      ${buildIntelHtml(sig, sig.intel)}
 
       <div class="sig-actions">
         <button class="btn btn-secondary btn-sm btn-chart-open">Gráfico</button>
@@ -743,7 +793,9 @@ async function loadSymbolDetail() {
     if (!resp.ok) throw new Error(data.detail || "No se pudo cargar el par");
 
     setSourceBadge(data.source_mode);
+    setFngBadge(data.fear_and_greed);
     currentDetailSignal = data.signal;
+    currentDetailSignal.intel = data.intel;
 
     document.getElementById("chartTitle").textContent = `${data.signal.symbol} · ${data.signal.timeframe} (HTF ${data.signal.htf_timeframe})`;
     document.getElementById("fundingInfo").textContent =
@@ -800,6 +852,7 @@ function renderDetailSignalCard(sig) {
       <div class="level-item"><span>Apalanc. Sugerido</span><strong>${sig.suggested_leverage}x</strong></div>
     </div>
     <ul class="confluences" style="margin-bottom:12px;">${reasons}</ul>
+    <div style="margin-bottom:12px; display:flex; flex-direction:column; gap:6px;">${buildIntelHtml(sig, sig.intel)}</div>
     <div style="display:flex; gap:8px;">
       <button id="btnSaveDetailSig" class="btn btn-success btn-sm" style="flex:1;">📌 Guardar Entrada</button>
       <button id="btnCopyDetailSig" class="btn btn-primary btn-sm" style="flex:1;">Copiar Señal</button>
@@ -1184,6 +1237,7 @@ document.addEventListener("DOMContentLoaded", () => {
     .then((r) => r.json())
     .then((h) => {
       cloudMode = Boolean(h.cloud_mode);
+      setFngBadge(h.fear_and_greed);
       if (cloudMode) {
         document.getElementById("autoRefreshToggle").checked = false;
       }

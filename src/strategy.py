@@ -11,7 +11,7 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from .binance_client import Candle
-from .indicators import compute_all_indicators
+from .indicators import compute_all_indicators, detect_rsi_divergence
 
 HTF_MAP = {
     "5m": "30m",
@@ -283,6 +283,10 @@ def evaluate_bar(
         long_score = max(0, long_score - 10)
         short_score = max(0, short_score - 10)
 
+    rsi_div = detect_rsi_divergence(
+        ltf_ind["low"], ltf_ind["high"], ltf_ind["rsi"], i, lookback=24
+    )
+
     metrics = {
         "rsi": round(rsi_v, 1),
         "adx": round(adx_v, 1),
@@ -291,11 +295,12 @@ def evaluate_bar(
         "ema21": fmt_price(e21),
         "ema50": fmt_price(e50),
         "vwap": fmt_price(vwap_v),
+        "rsi_divergence": rsi_div,
     }
 
-    # Determinar dirección ganadora (exigiendo alineación HTF obligatoria y sin sobreextensión)
-    can_long = (htf_trend == "BULLISH") and (not long_overextended)
-    can_short = (htf_trend == "BEARISH") and (not short_overextended)
+    # Determinar dirección ganadora (exigiendo HTF alineada, sin sobreextensión y sin divergencia RSI en contra)
+    can_long = (htf_trend == "BULLISH") and (not long_overextended) and (rsi_div != "BEARISH")
+    can_short = (htf_trend == "BEARISH") and (not short_overextended) and (rsi_div != "BULLISH")
 
     if can_long and long_score >= short_score and long_score >= min_score:
         direction = "LONG"
@@ -310,6 +315,10 @@ def evaluate_bar(
         best_reasons = list(long_reasons if long_score >= short_score else short_reasons)
         if htf_trend == "NEUTRAL" and best_score >= min_score:
             best_reasons.append(f"Filtrado: tendencia {htf_timeframe} lateral (NEUTRAL)")
+        elif long_score >= min_score and rsi_div == "BEARISH":
+            best_reasons.append("Filtrado: divergencia bajista de RSI (riesgo de techo)")
+        elif short_score >= min_score and rsi_div == "BULLISH":
+            best_reasons.append("Filtrado: divergencia alcista de RSI (riesgo de rebote)")
         elif long_score >= min_score and long_overextended:
             best_reasons.append(f"Filtrado: precio sobreextendido sobre EMA50 ({dist_ema50_atr:+.1f} ATR)")
         elif short_score >= min_score and short_overextended:

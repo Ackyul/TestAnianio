@@ -18,6 +18,7 @@ from .backtester import run_backtest
 from .binance_client import DEFAULT_PAIRS, BinanceClient
 from .indicators import compute_all_indicators
 from .journal import add_trade, delete_trade, load_trades, update_trade
+from .market_intel import MarketIntelClient
 from .strategy import HTF_MAP, analyze_live_symbol
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -28,6 +29,7 @@ app = FastAPI(title="Binance Futuros Signal Lab", version="1.0.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 client = BinanceClient()
+intel_client = MarketIntelClient()
 
 
 class BacktestRequest(BaseModel):
@@ -76,6 +78,7 @@ def health():
         "status": "ok",
         "source_mode": client.source_mode,
         "cloud_mode": IS_VERCEL,
+        "fear_and_greed": intel_client.get_fear_and_greed(),
     }
 
 
@@ -233,8 +236,25 @@ def get_top_signals(limit: int = Query(default=18, ge=6, le=28)):
         key=lambda x: (len(x["confirmed_timeframes"]), x["score"]), reverse=True
     )
 
+    # Enriquecer las señales seleccionadas con Radar de Ballenas (Top Traders + Funding)
+    fng = intel_client.get_fear_and_greed()
+    selected = elite + high_quality
+    if selected:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            intel_futs = {
+                pool.submit(intel_client.get_symbol_intel, item["symbol"]): item
+                for item in selected
+            }
+            for fut in as_completed(intel_futs):
+                item = intel_futs[fut]
+                try:
+                    item["intel"] = fut.result()
+                except Exception:
+                    item["intel"] = None
+
     return {
         "source_mode": client.source_mode,
+        "fear_and_greed": fng,
         "scanned_pairs": len(symbols),
         "timeframes_scanned": list(target_tfs),
         "elite_count": len(elite),
@@ -266,7 +286,9 @@ def get_symbol_detail(
         min_score=min_score,
     )
     ind = compute_all_indicators(ltf_candles)
-    funding = client.get_funding_rate(sym)
+    sym_intel = intel_client.get_symbol_intel(sym)
+    funding = sym_intel.get("funding_rate_pct")
+    fng = intel_client.get_fear_and_greed()
 
     # Enviar las últimas 120 velas + EMA21/EMA50/VWAP para el gráfico
     tail = 120
@@ -284,7 +306,9 @@ def get_symbol_detail(
 
     return {
         "source_mode": client.source_mode,
-        "funding_rate_pct": round(funding, 4) if funding is not None else None,
+        "funding_rate_pct": funding,
+        "intel": sym_intel,
+        "fear_and_greed": fng,
         "signal": sig.to_dict(),
         "candles": chart_candles,
     }

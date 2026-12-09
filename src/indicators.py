@@ -237,3 +237,60 @@ def compute_all_indicators(candles: List[Candle]) -> Dict[str, np.ndarray]:
         "vwap": rolling_vwap(highs, lows, closes, volumes, window=48),
         "vol_ratio": vol_ratio,
     }
+
+
+def detect_rsi_divergence(
+    lows: np.ndarray, highs: np.ndarray, rsi_arr: np.ndarray, i: int, lookback: int = 24
+) -> str:
+    """
+    Detecta divergencia clásica de RSI mirando las últimas `lookback` velas (sin lookahead):
+    - 'BULLISH': precio hace mínimo igual/más bajo pero RSI hace mínimo claramente más alto (aviso de rebote).
+    - 'BEARISH': precio hace máximo igual/más alto pero RSI hace máximo claramente más bajo (aviso de caída).
+    - 'NONE': sin divergencia clara.
+    """
+    if i < lookback + 5 or np.isnan(rsi_arr[i]):
+        return "NONE"
+
+    # Ventana previa (barras [i - lookback : i - 5]) vs ventana reciente ([i - 4 : i + 1])
+    prev_slice = slice(i - lookback, i - 5)
+    rec_slice = slice(i - 4, i + 1)
+
+    prev_lows = lows[prev_slice]
+    rec_lows = lows[rec_slice]
+    prev_rsi = rsi_arr[prev_slice]
+    rec_rsi = rsi_arr[rec_slice]
+
+    if not np.isnan(prev_rsi).all() and not np.isnan(rec_rsi).all():
+        p_min_idx = int(np.argmin(prev_lows))
+        r_min_idx = int(np.argmin(rec_lows))
+        p_low = prev_lows[p_min_idx]
+        r_low = rec_lows[r_min_idx]
+        p_rsi_l = prev_rsi[p_min_idx]
+        r_rsi_l = rec_rsi[r_min_idx]
+        if (
+            not np.isnan(p_rsi_l)
+            and not np.isnan(r_rsi_l)
+            and r_low <= p_low * 1.003
+            and r_rsi_l >= p_rsi_l + 4.5
+            and p_rsi_l <= 42.0
+        ):
+            return "BULLISH"
+
+        prev_highs = highs[prev_slice]
+        rec_highs = highs[rec_slice]
+        p_max_idx = int(np.argmax(prev_highs))
+        r_max_idx = int(np.argmax(rec_highs))
+        p_high = prev_highs[p_max_idx]
+        r_high = rec_highs[r_max_idx]
+        p_rsi_h = prev_rsi[p_max_idx]
+        r_rsi_h = rec_rsi[r_max_idx]
+        if (
+            not np.isnan(p_rsi_h)
+            and not np.isnan(r_rsi_h)
+            and r_high >= p_high * 0.997
+            and r_rsi_h <= p_rsi_h - 4.5
+            and p_rsi_h >= 58.0
+        ):
+            return "BEARISH"
+
+    return "NONE"

@@ -811,3 +811,178 @@ canvas {
   font-size: 11.5px;
   font-weight: 600;
 }
+
+/* ==================== OPTIMIZACIÓN MÓVIL ==================== */
+@media (max-width: 768px) {
+  body {
+    overflow-x: hidden;
+  }
+
+  .topbar {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+
+  .brand {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .brand h1 {
+    font-size: 16px;
+  }
+
+  .brand-logo {
+    width: 34px;
+    height: 34px;
+    font-size: 17px;
+  }
+
+  .tabs {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+    padding: 4px;
+  }
+
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab-btn {
+    flex: 0 0 auto;
+    padding: 9px 13px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+
+  .status-box {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .container {
+    padding: 14px 12px 32px;
+  }
+
+  .elite-banner {
+    padding: 14px;
+    gap: 12px;
+  }
+
+  .elite-banner h2 {
+    font-size: 16px;
+  }
+
+  .elite-banner-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+
+  .elite-banner-actions .btn {
+    grid-column: 1 / -1;
+    width: 100%;
+    padding: 12px;
+    font-size: 14px;
+  }
+
+  .stat-chip {
+    padding: 7px 8px;
+    text-align: center;
+  }
+
+  .stat-chip strong {
+    font-size: 12px;
+  }
+
+  .signals-grid,
+  .journal-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .controls-card {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .controls-card .control-group {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .controls-card .btn {
+    width: 100%;
+    padding: 12px;
+  }
+
+  .control-group input[type="text"],
+  .control-group input[type="number"],
+  .control-group select {
+    font-size: 16px;
+    padding: 10px 12px;
+  }
+
+  .sig-actions .btn,
+  .quick-close-bar .btn {
+    min-height: 38px;
+    font-size: 12.5px;
+  }
+
+  .kpi-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+
+  .kpi-card {
+    padding: 11px;
+  }
+
+  .kpi-card strong {
+    font-size: 18px;
+  }
+
+  .section-header h2,
+  .section-header h3 {
+    font-size: 15px;
+  }
+
+  .modal-card {
+    max-height: 88vh;
+    overflow-y: auto;
+    padding: 16px;
+  }
+
+  .modal-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .modal-actions {
+    flex-direction: column-reverse;
+  }
+
+  .modal-actions .btn {
+    width: 100%;
+    padding: 12px;
+  }
+
+  .toast {
+    left: 12px;
+    right: 12px;
+    bottom: 16px;
+    text-align: center;
+  }
+
+  .data-table th,
+  .data-table td {
+    padding: 9px 10px;
+    font-size: 12px;
+  }
+}

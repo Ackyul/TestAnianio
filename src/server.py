@@ -1,0 +1,456 @@
+"""
+Servidor FastAPI para el Dashboard local de Señales de Binance Futuros y Backtesting.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
+from pathlib import Path
+from typing import List, Optional
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .backtester import run_backtest
+from .binance_client import DEFAULT_PAIRS, BinanceClient
+from .indicators import compute_all_indicators
+from .journal import add_trade, delete_trade, load_trades, update_trade
+from .strategy import HTF_MAP, analyze_live_symbol
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = BASE_DIR / "static"
+IS_VERCEL = os.environ.get("VERCEL") == "1"
+
+app = FastAPI(title="Binance Futuros Signal Lab", version="1.0.0")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+client = BinanceClient()
+
+
+class BacktestRequest(BaseModel):
+    symbol: str = Field(default="BTCUSDT")
+    timeframe: str = Field(default="15m")
+    candles: int = Field(default=1000, ge=250, le=2000)
+    min_score: int = Field(default=70, ge=40, le=95)
+    risk_per_trade_pct: float = Field(default=1.0, ge=0.1, le=10.0)
+    fee_pct_per_side: float = Field(default=0.04, ge=0.0, le=0.2)
+    tp1_r: float = Field(default=1.2, ge=0.5, le=4.0)
+    tp2_r: float = Field(default=2.2, ge=1.0, le=6.0)
+    tp3_r: float = Field(default=3.5, ge=1.5, le=10.0)
+    move_be_after_tp1: bool = Field(default=True)
+
+
+class JournalCreateRequest(BaseModel):
+    symbol: str
+    direction: str
+    timeframe: str = "1h"
+    score: int = 0
+    entry_price: float
+    stop_loss: float
+    tp1: float
+    tp2: float
+    tp3: float
+    leverage: int = Field(default=5, ge=1, le=100)
+    margin_usdt: float = Field(default=0.0, ge=0.0)
+    notes: str = ""
+
+
+class JournalUpdateRequest(BaseModel):
+    status: Optional[str] = None
+    exit_price: Optional[float] = None
+    margin_usdt: Optional[float] = None
+    notes: Optional[str] = None
+
+
+@app.get("/")
+def serve_index():
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/api/health")
+def health():
+    return {
+        "status": "ok",
+        "source_mode": client.source_mode,
+        "cloud_mode": IS_VERCEL,
+    }
+
+
+@app.get("/api/prices")
+def get_live_prices(symbols: str = Query(default="")):
+    sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    prices = client.get_prices_map(sym_list) if sym_list else {}
+    return {"source_mode": client.source_mode, "prices": prices}
+
+
+@app.get("/api/pairs")
+def get_pairs(limit: int = Query(default=20, ge=5, le=50)):
+    try:
+        pairs = client.get_top_pairs(limit=limit)
+        return {"source_mode": client.source_mode, "pairs": pairs}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+def _scan_one(symbol: str, timeframe: str, min_score: int, ticker_map: dict) -> Optional[dict]:
+    try:
+        htf_tf = HTF_MAP.get(timeframe, "1h")
+        ltf_candles = client.get_klines(symbol, interval=timeframe, limit=250, ttl=25.0)
+        htf_candles = client.get_klines(symbol, interval=htf_tf, limit=250, ttl=60.0)
+        if len(ltf_candles) < 60 or len(htf_candles) < 60:
+            return None
+        sig = analyze_live_symbol(
+            symbol=symbol,
+            ltf_candles=ltf_candles,
+            htf_candles=htf_candles,
+            timeframe=timeframe,
+            min_score=min_score,
+        )
+        d = sig.to_dict()
+        tinfo = ticker_map.get(symbol, {})
+        d["change_24h"] = tinfo.get("change_24h", 0.0)
+        d["volume_usdt"] = tinfo.get("volume_usdt", 0.0)
+        return d
+    except Exception:
+        return None
+
+
+@app.get("/api/scan")
+def scan_market(
+    timeframe: str = Query(default="15m", pattern="^(5m|15m|30m|1h|4h)$"),
+    min_score: int = Query(default=70, ge=40, le=95),
+    limit: int = Query(default=16, ge=4, le=30),
+):
+    try:
+        top_pairs = client.get_top_pairs(limit=limit)
+        symbols = [p["symbol"] for p in top_pairs] or DEFAULT_PAIRS[:limit]
+        ticker_map = {p["symbol"]: p for p in top_pairs}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    results: List[dict] = []
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = [
+            pool.submit(_scan_one, sym, timeframe, min_score, ticker_map)
+            for sym in symbols
+        ]
+        for fut in as_completed(futs):
+            res = fut.result()
+            if res is not None:
+                results.append(res)
+
+    # Ordenar: primero señales activas (LONG/SHORT) por score, luego NEUTRAL por score
+    results.sort(
+        key=lambda x: (1 if x["direction"] != "NEUTRAL" else 0, x["score"]),
+        reverse=True,
+    )
+    active_signals = [r for r in results if r["direction"] != "NEUTRAL"]
+    return {
+        "source_mode": client.source_mode,
+        "timeframe": timeframe,
+        "htf_timeframe": HTF_MAP.get(timeframe, "1h"),
+        "min_score": min_score,
+        "active_count": len(active_signals),
+        "scanned_count": len(results),
+        "active_signals": active_signals,
+        "radar": results,
+    }
+
+
+@app.get("/api/top-signals")
+def get_top_signals(limit: int = Query(default=18, ge=6, le=28)):
+    """
+    Escanea automáticamente los pares cripto más líquidos en las temporalidades ganadoras
+    (30m, 1h y 4h) y filtra únicamente las señales de mayor calidad histórica:
+    - Élite: Score 85-100 (mayor Profit Factor y llegada a TP3)
+    - Alta Calidad: Score 75-84
+    """
+    effective_limit = min(limit, 12) if IS_VERCEL else limit
+    try:
+        top_pairs = client.get_top_pairs(limit=effective_limit)
+        symbols = [p["symbol"] for p in top_pairs] or DEFAULT_PAIRS[:effective_limit]
+        ticker_map = {p["symbol"]: p for p in top_pairs}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    target_tfs = ("30m", "1h", "4h")
+    tf_priority = {"1h": 3, "30m": 2, "4h": 1}
+
+    raw_hits: List[dict] = []
+    workers = 12 if IS_VERCEL else 8
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [
+            pool.submit(_scan_one, sym, tf, 75, ticker_map)
+            for sym in symbols
+            for tf in target_tfs
+        ]
+        for fut in as_completed(futs):
+            res = fut.result()
+            if res is None or res["direction"] == "NEUTRAL":
+                continue
+            if res["score"] >= 75:
+                raw_hits.append(res)
+
+    # Agrupar por símbolo para elegir la mejor temporalidad y marcar confirmación multi-TF
+    by_symbol: dict[str, List[dict]] = {}
+    for hit in raw_hits:
+        by_symbol.setdefault(hit["symbol"], []).append(hit)
+
+    elite: List[dict] = []
+    high_quality: List[dict] = []
+
+    for sym, items in by_symbol.items():
+        # Priorizar rango Élite (85-100), luego temporalidad (1h > 30m > 4h), luego score
+        items.sort(
+            key=lambda x: (
+                1 if x["score"] >= 85 else 0,
+                tf_priority.get(x["timeframe"], 0),
+                x["score"],
+            ),
+            reverse=True,
+        )
+        best = dict(items[0])
+        same_dir_tfs = sorted(
+            {it["timeframe"] for it in items if it["direction"] == best["direction"]},
+            key=lambda t: tf_priority.get(t, 0),
+            reverse=True,
+        )
+        best["confirmed_timeframes"] = same_dir_tfs
+        if best["score"] >= 85:
+            best["tier"] = "ELITE"
+            elite.append(best)
+        else:
+            best["tier"] = "HIGH"
+            high_quality.append(best)
+
+    elite.sort(
+        key=lambda x: (len(x["confirmed_timeframes"]), x["score"]), reverse=True
+    )
+    high_quality.sort(
+        key=lambda x: (len(x["confirmed_timeframes"]), x["score"]), reverse=True
+    )
+
+    return {
+        "source_mode": client.source_mode,
+        "scanned_pairs": len(symbols),
+        "timeframes_scanned": list(target_tfs),
+        "elite_count": len(elite),
+        "high_quality_count": len(high_quality),
+        "elite": elite,
+        "high_quality": high_quality,
+    }
+
+
+@app.get("/api/signal/{symbol}")
+def get_symbol_detail(
+    symbol: str,
+    timeframe: str = Query(default="15m", pattern="^(5m|15m|30m|1h|4h)$"),
+    min_score: int = Query(default=70, ge=40, le=95),
+):
+    sym = symbol.upper().strip()
+    htf_tf = HTF_MAP.get(timeframe, "1h")
+    try:
+        ltf_candles = client.get_klines(sym, interval=timeframe, limit=250, ttl=15.0)
+        htf_candles = client.get_klines(sym, interval=htf_tf, limit=250, ttl=45.0)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    sig = analyze_live_symbol(
+        symbol=sym,
+        ltf_candles=ltf_candles,
+        htf_candles=htf_candles,
+        timeframe=timeframe,
+        min_score=min_score,
+    )
+    ind = compute_all_indicators(ltf_candles)
+    funding = client.get_funding_rate(sym)
+
+    # Enviar las últimas 120 velas + EMA21/EMA50/VWAP para el gráfico
+    tail = 120
+    start = max(0, len(ltf_candles) - tail)
+    chart_candles = []
+    for idx in range(start, len(ltf_candles)):
+        c = ltf_candles[idx].to_dict()
+        e21 = ind["ema21"][idx]
+        e50 = ind["ema50"][idx]
+        vw = ind["vwap"][idx]
+        c["ema21"] = None if e21 != e21 else round(float(e21), 8)
+        c["ema50"] = None if e50 != e50 else round(float(e50), 8)
+        c["vwap"] = None if vw != vw else round(float(vw), 8)
+        chart_candles.append(c)
+
+    return {
+        "source_mode": client.source_mode,
+        "funding_rate_pct": round(funding, 4) if funding is not None else None,
+        "signal": sig.to_dict(),
+        "candles": chart_candles,
+    }
+
+
+@app.post("/api/backtest")
+def execute_backtest(req: BacktestRequest):
+    sym = req.symbol.upper().strip()
+    if req.timeframe not in HTF_MAP:
+        raise HTTPException(status_code=400, detail="Temporalidad no soportada.")
+    htf_tf = HTF_MAP[req.timeframe]
+
+    # Calcular cuántas velas HTF necesitamos para cubrir el rango + 200 de warmup
+    ratio_map = {"5m": 6, "15m": 4, "30m": 8, "1h": 4, "4h": 6}
+    ratio = ratio_map.get(req.timeframe, 4)
+    htf_limit = min(1500, (req.candles // ratio) + 220)
+
+    try:
+        ltf_candles = client.get_klines(sym, interval=req.timeframe, limit=req.candles, ttl=60.0)
+        htf_candles = client.get_klines(sym, interval=htf_tf, limit=htf_limit, ttl=120.0)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    result = run_backtest(
+        symbol=sym,
+        ltf_candles=ltf_candles,
+        htf_candles=htf_candles,
+        timeframe=req.timeframe,
+        min_score=req.min_score,
+        risk_per_trade_pct=req.risk_per_trade_pct,
+        fee_pct_per_side=req.fee_pct_per_side,
+        tp1_r=req.tp1_r,
+        tp2_r=req.tp2_r,
+        tp3_r=req.tp3_r,
+        move_be_after_tp1=req.move_be_after_tp1,
+    )
+    result["source_mode"] = client.source_mode
+    return result
+
+
+# ==================== DIARIO DE OPERACIONES (MIS ENTRADAS) ====================
+@app.get("/api/journal")
+def list_journal():
+    trades = load_trades()
+    open_syms = [t["symbol"] for t in trades if t.get("status") == "OPEN"]
+    live_prices = client.get_prices_map(open_syms) if open_syms else {}
+
+    enriched = []
+    closed_wins = 0
+    closed_losses = 0
+    closed_be = 0
+    total_pnl_usdt = 0.0
+    tp1_c = tp2_c = tp3_c = 0
+
+    for t in trades:
+        item = dict(t)
+        sym = item["symbol"]
+        if item["status"] == "OPEN" and sym in live_prices:
+            cur = live_prices[sym]
+            entry = float(item["entry_price"])
+            lev = int(item.get("leverage", 1))
+            margin = float(item.get("margin_usdt", 0.0))
+            is_long = item["direction"] == "LONG"
+            raw_pct = (
+                ((cur - entry) / entry) * 100.0
+                if is_long
+                else ((entry - cur) / entry) * 100.0
+            )
+            roe_pct = raw_pct * lev
+            item["live_price"] = cur
+            item["live_roe_pct"] = round(roe_pct, 2)
+            item["live_pnl_usdt"] = round(margin * (roe_pct / 100.0), 2) if margin > 0 else 0.0
+
+            # Detectar si el precio actual ya alcanzó algún nivel
+            if is_long:
+                if cur <= item["stop_loss"]:
+                    item["live_alert"] = "SL_HIT"
+                elif cur >= item["tp3"]:
+                    item["live_alert"] = "TP3_HIT"
+                elif cur >= item["tp2"]:
+                    item["live_alert"] = "TP2_HIT"
+                elif cur >= item["tp1"]:
+                    item["live_alert"] = "TP1_HIT"
+                else:
+                    item["live_alert"] = None
+            else:
+                if cur >= item["stop_loss"]:
+                    item["live_alert"] = "SL_HIT"
+                elif cur <= item["tp3"]:
+                    item["live_alert"] = "TP3_HIT"
+                elif cur <= item["tp2"]:
+                    item["live_alert"] = "TP2_HIT"
+                elif cur <= item["tp1"]:
+                    item["live_alert"] = "TP1_HIT"
+                else:
+                    item["live_alert"] = None
+        else:
+            item["live_price"] = None
+            item["live_roe_pct"] = None
+            item["live_pnl_usdt"] = None
+            item["live_alert"] = None
+
+        st = item["status"]
+        if st != "OPEN":
+            pnl_u = float(item.get("pnl_usdt") or 0.0)
+            pnl_p = float(item.get("pnl_pct") or 0.0)
+            total_pnl_usdt += pnl_u
+            if st == "TP1":
+                tp1_c += 1
+                closed_wins += 1
+            elif st == "TP2":
+                tp1_c += 1
+                tp2_c += 1
+                closed_wins += 1
+            elif st == "TP3":
+                tp1_c += 1
+                tp2_c += 1
+                tp3_c += 1
+                closed_wins += 1
+            elif st == "BE":
+                closed_be += 1
+            elif st == "SL":
+                closed_losses += 1
+            else:
+                if pnl_p > 0:
+                    closed_wins += 1
+                elif pnl_p < 0:
+                    closed_losses += 1
+                else:
+                    closed_be += 1
+
+        enriched.append(item)
+
+    decided = closed_wins + closed_losses
+    summary = {
+        "total": len(enriched),
+        "open_count": sum(1 for x in enriched if x["status"] == "OPEN"),
+        "closed_count": sum(1 for x in enriched if x["status"] != "OPEN"),
+        "wins": closed_wins,
+        "losses": closed_losses,
+        "breakeven": closed_be,
+        "win_rate_pct": round((closed_wins / decided) * 100.0, 1) if decided > 0 else 0.0,
+        "tp1_count": tp1_c,
+        "tp2_count": tp2_c,
+        "tp3_count": tp3_c,
+        "total_pnl_usdt": round(total_pnl_usdt, 2),
+    }
+    return {"summary": summary, "trades": enriched}
+
+
+@app.post("/api/journal")
+def create_journal_trade(req: JournalCreateRequest):
+    trade = add_trade(req.model_dump())
+    return {"trade": trade}
+
+
+@app.patch("/api/journal/{trade_id}")
+def patch_journal_trade(trade_id: str, req: JournalUpdateRequest):
+    updated = update_trade(trade_id, req.model_dump(exclude_unset=True))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Entrada no encontrada.")
+    return {"trade": updated}
+
+
+@app.delete("/api/journal/{trade_id}")
+def remove_journal_trade(trade_id: str):
+    if not delete_trade(trade_id):
+        raise HTTPException(status_code=404, detail="Entrada no encontrada.")
+    return {"deleted": True, "id": trade_id}

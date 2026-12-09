@@ -1,0 +1,278 @@
+"""
+Cliente de datos de mercado para Binance Futuros USDT-M.
+No requiere API Key (usa endpoints públicos de mercado).
+Incluye caché en memoria y respaldo automático a Binance Vision si el endpoint de futuros está restringido por región.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
+
+import requests
+
+FUTURES_BASE_URLS = [
+    "https://fapi.binance.com",
+    "https://fapi1.binance.com",
+    "https://fapi2.binance.com",
+]
+SPOT_FALLBACK_URL = "https://data-api.binance.vision"
+
+DEFAULT_PAIRS = [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "DOGEUSDT",
+    "AVAXUSDT",
+    "LINKUSDT",
+    "SUIUSDT",
+    "ADAUSDT",
+    "NEARUSDT",
+    "APTUSDT",
+    "ARBUSDT",
+    "OPUSDT",
+    "WIFUSDT",
+    "PEPEUSDT",
+]
+
+# Mapeo de temporalidad a milisegundos
+INTERVAL_MS = {
+    "5m": 5 * 60 * 1000,
+    "15m": 15 * 60 * 1000,
+    "30m": 30 * 60 * 1000,
+    "1h": 60 * 60 * 1000,
+    "4h": 4 * 60 * 60 * 1000,
+    "1d": 24 * 60 * 60 * 1000,
+}
+
+
+@dataclass
+class Candle:
+    open_time: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+    close_time: int
+
+    def to_dict(self) -> dict:
+        return {
+            "time": self.open_time // 1000,
+            "open_time": self.open_time,
+            "open": self.open,
+            "high": self.high,
+            "low": self.low,
+            "close": self.close,
+            "volume": self.volume,
+        }
+
+
+class BinanceClient:
+    def __init__(self, timeout: int = 12):
+        self.session = requests.Session()
+        self.session.headers.update(
+            {
+                "User-Agent": "BinanceSignalLab/1.0",
+                "Accept": "application/json",
+            }
+        )
+        self.timeout = timeout
+        self._cache: Dict[str, Tuple[float, object]] = {}
+        self.source_mode: str = "futures"  # "futures" o "spot-fallback"
+
+    def _get_cached(self, key: str, ttl: float) -> Optional[object]:
+        entry = self._cache.get(key)
+        if entry and (time.time() - entry[0]) < ttl:
+            return entry[1]
+        return None
+
+    def _set_cached(self, key: str, value: object) -> None:
+        self._cache[key] = (time.time(), value)
+
+    def _request_json(self, futures_path: str, spot_path: str, params: dict) -> object:
+        last_err: Optional[Exception] = None
+        for base in FUTURES_BASE_URLS:
+            try:
+                resp = self.session.get(
+                    f"{base}{futures_path}", params=params, timeout=self.timeout
+                )
+                if resp.status_code == 200:
+                    self.source_mode = "futures"
+                    return resp.json()
+                # Si es 451 (geo-restricción), pasamos directo al fallback
+                if resp.status_code == 451:
+                    last_err = RuntimeError(f"HTTP 451 en {base}")
+                    break
+                last_err = RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+            except Exception as exc:
+                last_err = exc
+
+        # Fallback a Binance Vision (datos públicos globales sin bloqueo regional)
+        try:
+            resp = self.session.get(
+                f"{SPOT_FALLBACK_URL}{spot_path}", params=params, timeout=self.timeout
+            )
+            if resp.status_code == 200:
+                self.source_mode = "spot-fallback"
+                return resp.json()
+            raise RuntimeError(
+                f"Fallback HTTP {resp.status_code}: {resp.text[:200]}"
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"No se pudo conectar a Binance ({last_err} | fallback: {exc})"
+            ) from exc
+
+    def get_klines(
+        self, symbol: str, interval: str = "15m", limit: int = 300, ttl: float = 20.0
+    ) -> List[Candle]:
+        """Obtiene velas OHLCV (soporta más de 1000 velas paginando hacia atrás)."""
+        symbol = symbol.upper().strip()
+        cache_key = f"klines:{symbol}:{interval}:{limit}"
+        cached = self._get_cached(cache_key, ttl)
+        if cached is not None:
+            return cached  # type: ignore[return-value]
+
+        all_rows: list = []
+        remaining = limit
+        end_time: Optional[int] = None
+
+        while remaining > 0:
+            batch = min(remaining, 1000)
+            params: dict = {"symbol": symbol, "interval": interval, "limit": batch}
+            if end_time is not None:
+                params["endTime"] = end_time
+
+            rows = self._request_json(
+                "/fapi/v1/klines", "/api/v3/klines", params=params
+            )
+            if not isinstance(rows, list) or not rows:
+                break
+
+            all_rows = rows + all_rows
+            remaining -= len(rows)
+            if len(rows) < batch:
+                break
+            end_time = int(rows[0][0]) - 1
+
+        # Eliminar duplicados preservando orden cronológico
+        seen = set()
+        candles: List[Candle] = []
+        for r in all_rows:
+            ot = int(r[0])
+            if ot in seen:
+                continue
+            seen.add(ot)
+            candles.append(
+                Candle(
+                    open_time=ot,
+                    open=float(r[1]),
+                    high=float(r[2]),
+                    low=float(r[3]),
+                    close=float(r[4]),
+                    volume=float(r[5]),
+                    close_time=int(r[6]),
+                )
+            )
+        candles.sort(key=lambda c: c.open_time)
+        self._set_cached(cache_key, candles)
+        return candles
+
+    def get_top_pairs(self, limit: int = 20) -> List[dict]:
+        """Devuelve los pares USDT más líquidos por volumen 24h."""
+        cache_key = f"top_pairs:{limit}"
+        cached = self._get_cached(cache_key, ttl=120.0)
+        if cached is not None:
+            return cached  # type: ignore[return-value]
+
+        data = self._request_json("/fapi/v1/ticker/24hr", "/api/v3/ticker/24hr", {})
+        if not isinstance(data, list):
+            return [{"symbol": s, "price": 0.0, "change_24h": 0.0, "volume_usdt": 0.0} for s in DEFAULT_PAIRS[:limit]]
+
+        excluded_prefixes = (
+            "USDC", "FDUSD", "TUSD", "USDP", "BUSD", "EUR", "AEUR", "USTC",
+            # Perpetuos de acciones/ETFs tradicionales listados en Binance Futuros
+            "NVDA", "AAPL", "TSLA", "MSFT", "AMZN", "META", "GOOG", "MU",
+            "AMD", "INTC", "SOXL", "SOXS", "SPY", "QQQ", "COIN", "MSTR",
+            "SNDK", "PLTR", "NFLX", "BABA", "GME", "HOOD", "ORCL", "AVGO",
+        )
+        usdt_pairs = []
+        for item in data:
+            sym = str(item.get("symbol", ""))
+            if not sym.endswith("USDT") or "_" in sym:
+                continue
+            if any(sym.startswith(p) for p in excluded_prefixes):
+                continue
+            try:
+                qv = float(item.get("quoteVolume", 0.0))
+                price = float(item.get("lastPrice", 0.0))
+                chg = float(item.get("priceChangePercent", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if qv < 15_000_000 or price <= 0:
+                continue
+            usdt_pairs.append(
+                {
+                    "symbol": sym,
+                    "price": price,
+                    "change_24h": round(chg, 2),
+                    "volume_usdt": round(qv, 2),
+                }
+            )
+
+        usdt_pairs.sort(key=lambda x: x["volume_usdt"], reverse=True)
+        result = usdt_pairs[:limit]
+        self._set_cached(cache_key, result)
+        return result
+
+    def get_prices_map(self, symbols: List[str]) -> Dict[str, float]:
+        """Obtiene precios actuales de mercado para una lista de símbolos en una sola llamada."""
+        if not symbols:
+            return {}
+        wanted = {s.upper().strip() for s in symbols}
+        cache_key = "all_ticker_prices"
+        cached = self._get_cached(cache_key, ttl=8.0)
+        if cached is None:
+            try:
+                data = self._request_json(
+                    "/fapi/v1/ticker/price", "/api/v3/ticker/price", {}
+                )
+                price_map = {}
+                if isinstance(data, list):
+                    for row in data:
+                        sym = str(row.get("symbol", ""))
+                        try:
+                            price_map[sym] = float(row.get("price", 0.0))
+                        except (TypeError, ValueError):
+                            pass
+                self._set_cached(cache_key, price_map)
+                cached = price_map
+            except Exception:
+                return {}
+        return {sym: cached[sym] for sym in wanted if sym in cached}  # type: ignore[index]
+
+    def get_funding_rate(self, symbol: str) -> Optional[float]:
+        """Obtiene el funding rate actual en Futuros USDT-M (si está disponible)."""
+        if self.source_mode != "futures":
+            return None
+        cache_key = f"funding:{symbol}"
+        cached = self._get_cached(cache_key, ttl=60.0)
+        if cached is not None:
+            return cached  # type: ignore[return-value]
+        try:
+            resp = self.session.get(
+                f"{FUTURES_BASE_URLS[0]}/fapi/v1/premiumIndex",
+                params={"symbol": symbol.upper()},
+                timeout=6,
+            )
+            if resp.status_code == 200:
+                val = float(resp.json().get("lastFundingRate", 0.0)) * 100.0
+                self._set_cached(cache_key, val)
+                return val
+        except Exception:
+            pass
+        return None

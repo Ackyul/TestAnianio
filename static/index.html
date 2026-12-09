@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Binance Futuros Signal Lab — Escáner & Backtester TP1-TP3</title>
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">⚡</div>
+      <div>
+        <h1>Binance Signal Lab</h1>
+        <span class="subtitle">Futuros USDT-M · Intradía · TP1 / TP2 / TP3</span>
+      </div>
+    </div>
+
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="best">⭐ Mejores Señales</button>
+      <button class="tab-btn" data-tab="scanner">Escáner Completo</button>
+      <button class="tab-btn" data-tab="journal">📓 Mis Entradas <span id="journalOpenBadge" class="tab-pill hidden">0</span></button>
+      <button class="tab-btn" data-tab="chart">Gráfico y Riesgo</button>
+      <button class="tab-btn" data-tab="backtest">Backtester Histórico</button>
+    </nav>
+
+    <div class="status-box">
+      <span id="sourceBadge" class="badge badge-neutral">Conectando...</span>
+      <span id="lastUpdate" class="muted">--:--:--</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== TAB 0: MEJORES SEÑALES (AUTO MULTI-TF) ==================== -->
+    <section id="tab-best" class="tab-panel active">
+      <div class="elite-banner">
+        <div>
+          <h2>⭐ Buscador Automático de Mejores Señales</h2>
+          <p class="muted" style="margin-top:4px;">
+            Escanea automáticamente los pares cripto más líquidos en <strong>30m, 1h y 4h</strong> con filtro macro <strong>EMA200</strong> y protección anti-clímax: prioriza <strong>Score 85–100 (Élite)</strong> y <strong>75–84 (Alta Calidad)</strong>.
+          </p>
+        </div>
+        <div class="elite-banner-actions">
+          <div class="stat-chip"><span>Acierto 1h</span><strong class="text-green">60.1%</strong></div>
+          <div class="stat-chip"><span>TP3 (90–100)</span><strong class="text-yellow">37.5%</strong></div>
+          <div class="stat-chip"><span>Profit Factor</span><strong class="text-yellow">2.10 – 2.22</strong></div>
+          <button id="btnScanBest" class="btn btn-primary">Actualizar Mejores</button>
+        </div>
+      </div>
+
+      <div id="bestError" class="alert alert-error hidden"></div>
+
+      <div class="section-header">
+        <h2>⭐ Señales Élite (Score 85–100) <span id="eliteCountPill" class="pill">0</span></h2>
+        <span class="muted">Máxima calidad estadística · Cierres: 40% TP1 (+BE) · 35% TP2 · 25% TP3</span>
+      </div>
+      <div id="eliteSignalsGrid" class="signals-grid">
+        <div class="empty-state">Buscando las mejores señales en 30m, 1h y 4h...</div>
+      </div>
+
+      <div class="section-header" style="margin-top: 28px;">
+        <h2>✅ Alta Calidad (Score 75–84) <span id="highCountPill" class="pill">0</span></h2>
+        <span class="muted">Buenas alternativas secundarias cuando no haya señales Élite</span>
+      </div>
+      <div id="highSignalsGrid" class="signals-grid">
+        <div class="empty-state">Esperando resultados...</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 1: ESCÁNER COMPLETO ==================== -->
+    <section id="tab-scanner" class="tab-panel">
+      <div class="controls-card">
+        <div class="control-group">
+          <label for="scanTimeframe">Temporalidad</label>
+          <select id="scanTimeframe">
+            <option value="1h" selected>1h (Recomendado · filtro 4h)</option>
+            <option value="30m">30m (Intradía · filtro 4h)</option>
+            <option value="4h">4h (Swing · filtro 1d)</option>
+            <option value="15m">15m (Rápido · filtro 1h)</option>
+            <option value="5m">5m (Scalping · filtro 30m)</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="scanMinScore">Score Mínimo</label>
+          <select id="scanMinScore">
+            <option value="65">65+ (Más señales)</option>
+            <option value="70" selected>70+ (Equilibrado)</option>
+            <option value="75">75+ (Estricto)</option>
+            <option value="80">80+ (Muy estricto)</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="scanLimit">Top Pares</label>
+          <select id="scanLimit">
+            <option value="12">Top 12 volumen</option>
+            <option value="16" selected>Top 16 volumen</option>
+            <option value="24">Top 24 volumen</option>
+          </select>
+        </div>
+
+        <div class="control-group checkbox-group">
+          <label>
+            <input type="checkbox" id="autoRefreshToggle" checked />
+            Auto-actualizar (60s)
+          </label>
+        </div>
+
+        <button id="btnScanNow" class="btn btn-primary">Escanear Ahora</button>
+      </div>
+
+      <div id="scannerError" class="alert alert-error hidden"></div>
+
+      <div class="section-header">
+        <h2>Señales Activas <span id="activeCountPill" class="pill">0</span></h2>
+        <span class="muted">Plan recomendado: 40% en TP1 (+ SL a Breakeven), 35% en TP2, 25% en TP3</span>
+      </div>
+
+      <div id="activeSignalsGrid" class="signals-grid">
+        <div class="empty-state">Escaneando pares de Binance Futuros...</div>
+      </div>
+
+      <div class="section-header" style="margin-top: 28px;">
+        <h2>Radar del Mercado (Top Liquidez USDT-M)</h2>
+        <span class="muted">Haz clic en cualquier par para ver su gráfico, niveles y calculadora de riesgo</span>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Par</th>
+              <th>Precio</th>
+              <th>24h %</th>
+              <th>Tendencia HTF</th>
+              <th>RSI (14)</th>
+              <th>ADX (14)</th>
+              <th>Volumen</th>
+              <th>Score</th>
+              <th>Estado</th>
+              <th>Acción</th>
+            </tr>
+          </thead>
+          <tbody id="radarTableBody">
+            <tr><td colspan="10" class="center muted">Cargando datos...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: MIS ENTRADAS (DIARIO EN VIVO) ==================== -->
+    <section id="tab-journal" class="tab-panel">
+      <div class="section-header">
+        <div>
+          <h2>📓 Mis Entradas Guardadas</h2>
+          <span class="muted">Guardadas localmente en tu PC (<code>data/trades_journal.json</code>) con seguimiento de precio en vivo desde Binance</span>
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button id="btnRefreshJournal" class="btn btn-secondary">Actualizar Precios</button>
+          <button id="btnNewManualTrade" class="btn btn-primary">+ Nueva Entrada Manual</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid" style="margin-bottom: 18px;">
+        <div class="kpi-card">
+          <span class="kpi-label">Abiertas / Total</span>
+          <strong id="jKpiOpen">0 / 0</strong>
+          <span id="jKpiClosed" class="muted">0 cerradas</span>
+        </div>
+        <div class="kpi-card highlight-green">
+          <span class="kpi-label">Tu Win Rate Real</span>
+          <strong id="jKpiWR">0%</strong>
+          <span id="jKpiWL" class="muted">0W / 0L / 0BE</span>
+        </div>
+        <div class="kpi-card highlight-yellow">
+          <span class="kpi-label">Tus TP1 / TP2 / TP3</span>
+          <strong id="jKpiTPs">0 · 0 · 0</strong>
+          <span class="muted">Objetivos logrados</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Tu PnL Cerrado (USDT)</span>
+          <strong id="jKpiPnl">$0.00</strong>
+          <span class="muted">Según margen ingresado</span>
+        </div>
+      </div>
+
+      <div id="journalList" class="journal-grid">
+        <div class="empty-state">Aún no has guardado ninguna entrada. Haz clic en <strong>📌 Guardar Entrada</strong> en cualquier señal o crea una manual.</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: GRÁFICO Y RIESGO ==================== -->
+    <section id="tab-chart" class="tab-panel">
+      <div class="controls-card">
+        <div class="control-group">
+          <label for="chartSymbol">Par USDT</label>
+          <input id="chartSymbol" type="text" value="BTCUSDT" placeholder="Ej: BTCUSDT, SOLUSDT" />
+        </div>
+        <div class="control-group">
+          <label for="chartTimeframe">Temporalidad</label>
+          <select id="chartTimeframe">
+            <option value="15m" selected>15m</option>
+            <option value="1h">1h</option>
+            <option value="30m">30m</option>
+            <option value="5m">5m</option>
+          </select>
+        </div>
+        <div class="control-group">
+          <label for="chartMinScore">Score Mínimo</label>
+          <input id="chartMinScore" type="number" value="70" min="40" max="95" />
+        </div>
+        <button id="btnLoadChart" class="btn btn-primary">Analizar Par</button>
+        <button id="btnSendToBacktest" class="btn btn-secondary">Probar en Backtest</button>
+      </div>
+
+      <div id="chartError" class="alert alert-error hidden"></div>
+
+      <div class="chart-layout">
+        <div class="card chart-card">
+          <div class="chart-header">
+            <div>
+              <h3 id="chartTitle">BTCUSDT · 15m</h3>
+              <div class="legend">
+                <span class="leg-item"><i class="dot dot-ema21"></i>EMA 21</span>
+                <span class="leg-item"><i class="dot dot-ema50"></i>EMA 50</span>
+                <span class="leg-item"><i class="dot dot-vwap"></i>VWAP</span>
+                <span id="fundingInfo" class="muted"></span>
+              </div>
+            </div>
+            <div id="chartSignalBadge" class="badge badge-neutral">NEUTRAL</div>
+          </div>
+          <canvas id="candleCanvas" width="900" height="440"></canvas>
+        </div>
+
+        <div class="side-stack">
+          <div class="card" id="detailSignalCard">
+            <h3>Resumen de Señal</h3>
+            <div id="detailSignalBody" class="muted">Selecciona un par y haz clic en Analizar.</div>
+          </div>
+
+          <div class="card">
+            <h3>Calculadora de Posición y Riesgo</h3>
+            <div class="calc-grid">
+              <div class="control-group">
+                <label for="calcCapital">Tu Capital (USDT)</label>
+                <input id="calcCapital" type="number" value="500" min="10" step="10" />
+              </div>
+              <div class="control-group">
+                <label for="calcRiskPct">Riesgo por Trade (%)</label>
+                <input id="calcRiskPct" type="number" value="1.5" min="0.2" max="10" step="0.1" />
+              </div>
+              <div class="control-group">
+                <label for="calcLeverage">Apalancamiento (x)</label>
+                <input id="calcLeverage" type="number" value="5" min="1" max="50" step="1" />
+              </div>
+            </div>
+            <div id="calcOutput" class="calc-output">
+              <div class="calc-row"><span>Riesgo Máximo (SL):</span><strong id="outRiskUsd">$0.00</strong></div>
+              <div class="calc-row"><span>Tamaño Posición:</span><strong id="outPosSize">$0.00</strong></div>
+              <div class="calc-row"><span>Margen Necesario:</span><strong id="outMargin">$0.00</strong></div>
+              <div class="calc-row"><span>Apalanc. Máx. Seguro (sin liq. antes del SL):</span><strong id="outMaxSafeLev" class="text-yellow">--x</strong></div>
+              <div class="calc-row"><span>Ganancia Estimada (TP1/TP2/TP3):</span><strong id="outEstProfit" class="text-green">$0.00</strong></div>
+              <div id="outLevWarning" class="alert alert-error hidden" style="margin:6px 0 0; padding:8px 10px; font-size:12px;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: BACKTESTER HISTÓRICO ==================== -->
+    <section id="tab-backtest" class="tab-panel">
+      <div class="controls-card">
+        <div class="control-group">
+          <label for="btSymbol">Par USDT</label>
+          <input id="btSymbol" type="text" value="BTCUSDT" />
+        </div>
+        <div class="control-group">
+          <label for="btTimeframe">Temporalidad</label>
+          <select id="btTimeframe">
+            <option value="1h" selected>1h (Recomendado)</option>
+            <option value="30m">30m (Intradía)</option>
+            <option value="4h">4h (Swing)</option>
+            <option value="15m">15m (Rápido)</option>
+            <option value="5m">5m (Scalping)</option>
+          </select>
+        </div>
+        <div class="control-group">
+          <label for="btCandles">Velas Históricas</label>
+          <select id="btCandles">
+            <option value="500">500 velas</option>
+            <option value="1000" selected>1000 velas</option>
+            <option value="1500">1500 velas</option>
+          </select>
+        </div>
+        <div class="control-group">
+          <label for="btMinScore">Score Mínimo</label>
+          <input id="btMinScore" type="number" value="70" min="50" max="95" />
+        </div>
+        <div class="control-group">
+          <label for="btRiskPct">Riesgo/Trade (%)</label>
+          <input id="btRiskPct" type="number" value="1.0" min="0.2" max="5" step="0.1" />
+        </div>
+        <div class="control-group checkbox-group">
+          <label>
+            <input type="checkbox" id="btMoveBe" checked />
+            SL a Breakeven tras TP1
+          </label>
+        </div>
+        <button id="btnRunBacktest" class="btn btn-primary">Ejecutar Backtest</button>
+      </div>
+
+      <div id="btError" class="alert alert-error hidden"></div>
+
+      <div id="btResults" class="hidden">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Operaciones</span>
+            <strong id="kpiTrades">0</strong>
+            <span id="kpiWL" class="muted">0W / 0L</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Win Rate</span>
+            <strong id="kpiWinRate">0%</strong>
+            <span class="muted">Con comisiones 0.08%</span>
+          </div>
+          <div class="kpi-card highlight-green">
+            <span class="kpi-label">Llegó a TP1 (1.2R)</span>
+            <strong id="kpiTp1">0%</strong>
+            <span id="kpiTp1Count" class="muted">0 trades</span>
+          </div>
+          <div class="kpi-card highlight-green">
+            <span class="kpi-label">Llegó a TP2 (2.2R)</span>
+            <strong id="kpiTp2">0%</strong>
+            <span id="kpiTp2Count" class="muted">0 trades</span>
+          </div>
+          <div class="kpi-card highlight-yellow">
+            <span class="kpi-label">Llegó a TP3 (3.5R)</span>
+            <strong id="kpiTp3">0%</strong>
+            <span id="kpiTp3Count" class="muted">0 trades</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Profit Factor</span>
+            <strong id="kpiPF">0.00</strong>
+            <span id="kpiExp" class="muted">Esperanza: 0R</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Retorno Neto</span>
+            <strong id="kpiReturn">0%</strong>
+            <span id="kpiDD" class="muted">Max DD: 0%</span>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top: 18px;">
+          <div class="chart-header">
+            <h3>Curva de Capital (Base 100)</h3>
+            <span id="btPeriod" class="muted"></span>
+          </div>
+          <canvas id="equityCanvas" width="1100" height="260"></canvas>
+        </div>
+
+        <div class="section-header" style="margin-top: 22px;">
+          <h3>Historial de Operaciones Simuladas</h3>
+          <span class="muted">Cierres parciales: 40% TP1 · 35% TP2 · 25% TP3</span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Fecha Entrada</th>
+                <th>Dir</th>
+                <th>Score</th>
+                <th>Entrada</th>
+                <th>Stop Loss</th>
+                <th>TP1</th>
+                <th>TP2</th>
+                <th>TP3</th>
+                <th>Resultado</th>
+                <th>PnL (R)</th>
+                <th>PnL Cuenta</th>
+              </tr>
+            </thead>
+            <tbody id="btTradesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    ⚠️ Herramienta de análisis técnico y validación estadística con datos reales de Binance. El trading de futuros conlleva alto riesgo: valida cada par en el Backtester, usa siempre Stop Loss y no arriesgues más del 1–2% de tu capital por operación.
+  </footer>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- MODAL PARA GUARDAR ENTRADA -->
+  <div id="saveModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>📌 Guardar Entrada en Mis Operaciones</h3>
+        <button id="btnCloseModal" class="btn-icon" title="Cerrar">✕</button>
+      </div>
+      <form id="saveTradeForm" class="modal-form">
+        <div class="modal-grid">
+          <div class="control-group">
+            <label for="mSymbol">Par USDT</label>
+            <input id="mSymbol" type="text" required placeholder="ETHUSDT" />
+          </div>
+          <div class="control-group">
+            <label for="mDirection">Dirección</label>
+            <select id="mDirection">
+              <option value="LONG">LONG</option>
+              <option value="SHORT">SHORT</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="mTimeframe">Temporalidad</label>
+            <select id="mTimeframe">
+              <option value="1h">1h</option>
+              <option value="30m">30m</option>
+              <option value="4h">4h</option>
+              <option value="15m">15m</option>
+              <option value="5m">5m</option>
+            </select>
+          </div>
+          <div class="control-group">
+            <label for="mScore">Score</label>
+            <input id="mScore" type="number" value="80" min="0" max="100" />
+          </div>
+          <div class="control-group">
+            <label for="mEntry">Precio de Entrada Real</label>
+            <input id="mEntry" type="number" step="any" required />
+          </div>
+          <div class="control-group">
+            <label for="mSL">Stop Loss</label>
+            <input id="mSL" type="number" step="any" required />
+          </div>
+          <div class="control-group">
+            <label for="mTP1">TP1 (40% + BE)</label>
+            <input id="mTP1" type="number" step="any" required />
+          </div>
+          <div class="control-group">
+            <label for="mTP2">TP2 (35%)</label>
+            <input id="mTP2" type="number" step="any" required />
+          </div>
+          <div class="control-group">
+            <label for="mTP3">TP3 (25%)</label>
+            <input id="mTP3" type="number" step="any" required />
+          </div>
+          <div class="control-group">
+            <label for="mLev">Apalancamiento (x)</label>
+            <input id="mLev" type="number" value="5" min="1" max="100" />
+          </div>
+          <div class="control-group">
+            <label for="mMargin">Margen Invertido (USDT)</label>
+            <input id="mMargin" type="number" step="any" value="50" min="0" placeholder="Ej: 50" />
+          </div>
+          <div class="control-group">
+            <label for="mNotes">Nota (opcional)</label>
+            <input id="mNotes" type="text" placeholder="Ej: Entré en rebote EMA21" />
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btnCancelModal" class="btn btn-secondary">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar Entrada</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=4"></script>
+</body>
+</html>

@@ -68,6 +68,7 @@ class JournalUpdateRequest(BaseModel):
 
 
 @app.get("/")
+@app.get("/api/index")
 def serve_index():
     return FileResponse(str(STATIC_DIR / "index.html"))
 

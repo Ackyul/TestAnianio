@@ -222,7 +222,7 @@ def _scan_one(
 def scan_market(
     timeframe: str = Query(default="15m", pattern="^(5m|15m|30m|1h|4h)$"),
     min_score: int = Query(default=70, ge=40, le=95),
-    limit: int = Query(default=20, ge=4, le=40),
+    limit: int = Query(default=20, ge=4, le=100),
     mode: str = Query(default="combined", pattern="^(combined|movers|volume)$"),
 ):
     try:
@@ -280,12 +280,34 @@ def scan_market(
 
 def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optional[dict]:
     """
-    Escaneo ultra-rápido por moneda:
-    - En '1h': 1 sola llamada HTTP (900 velas 1h -> construye 225 velas 4h en memoria).
-    - En '30m': 500 velas 30m + 220 velas 4h.
+    Escaneo ultra-rápido por moneda soportando 5m, 15m, 30m y 1h:
+    - '15m': 1 sola llamada HTTP (900 velas 15m -> construye 225 velas 1h en memoria).
+    - '1h':  1 sola llamada HTTP (900 velas 1h  -> construye 225 velas 4h en memoria).
+    - '5m':  500 velas 5m + 220 velas 30m.
+    - '30m': 500 velas 30m + 220 velas 4h.
     """
     try:
-        if timeframe == "1h":
+        if timeframe == "15m":
+            ltf_candles = client.get_klines(symbol, interval="15m", limit=900, ttl=15.0)
+            if len(ltf_candles) < 250:
+                return None
+            htf_candles = resample_candles(ltf_candles, INTERVAL_MS["1h"])
+            if len(htf_candles) < 205:
+                return None
+            tf_ms = 15 * 60 * 1000
+            fresh_limit = 20
+            def_h1, def_h2, def_h3 = 3.0, 6.0, 10.0
+        elif timeframe == "5m":
+            ltf_candles = client.get_klines(symbol, interval="5m", limit=500, ttl=10.0)
+            if len(ltf_candles) < 160:
+                return None
+            htf_candles = client.get_klines(symbol, interval="30m", limit=220, ttl=30.0)
+            if len(htf_candles) < 205:
+                return None
+            tf_ms = 5 * 60 * 1000
+            fresh_limit = 10
+            def_h1, def_h2, def_h3 = 1.0, 2.2, 4.0
+        elif timeframe == "1h":
             ltf_candles = client.get_klines(symbol, interval="1h", limit=900, ttl=30.0)
             if len(ltf_candles) < 250:
                 return None
@@ -402,7 +424,7 @@ def get_top_signals(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     candidates: List[dict] = []
-    workers = 18 if IS_VERCEL else 14
+    workers = 18 if IS_VERCEL else 24
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futs = [pool.submit(_scan_fast_1h, sym, ticker_map) for sym in symbols]
         for fut in as_completed(futs):
@@ -522,22 +544,24 @@ def get_market_universe(
         "universe_size": universe_size,
         "total_active": len(pairs),
         "symbols": [p["symbol"] for p in pairs],
-        "batch_size_1h": 25 if IS_VERCEL else 45,
-        "batch_size_30m": 14 if IS_VERCEL else 28,
+        "batch_size_1h": 25 if IS_VERCEL else 60,
+        "batch_size_15m": 25 if IS_VERCEL else 60,
+        "batch_size_30m": 14 if IS_VERCEL else 36,
+        "batch_size_5m": 14 if IS_VERCEL else 36,
     }
 
 
 @app.get("/api/scan-batch")
 def scan_market_batch(
     symbols: str = Query(..., min_length=3),
-    timeframe: str = Query(default="1h", pattern="^(30m|1h)$"),
+    timeframe: str = Query(default="15m", pattern="^(5m|15m|30m|1h)$"),
 ):
     """
-    Escanea un lote específico de símbolos (hasta 50 por llamada) en ~3-4 segundos.
-    Diseñado para barrer el 100% del mercado de Binance Futuros sin timeout en Vercel ni en PC.
+    Escanea un lote específico de símbolos (hasta 65 en local, 25 en Vercel) en pocos segundos.
+    Soporta 5m, 15m, 30m y 1h para barrer el 100% del mercado de Binance Futuros.
     """
     raw_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
-    batch_syms = raw_syms[:50]
+    batch_syms = raw_syms[:65]
     if not batch_syms:
         return {
             "scanned": 0,
@@ -556,7 +580,7 @@ def scan_market_batch(
         pass
 
     candidates: List[dict] = []
-    workers = 18 if IS_VERCEL else 14
+    workers = 18 if IS_VERCEL else 24
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futs = [pool.submit(_scan_fast_tf, sym, ticker_map, timeframe) for sym in batch_syms]
         for fut in as_completed(futs):

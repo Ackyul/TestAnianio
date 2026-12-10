@@ -8,7 +8,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Signal Lab" />
   <title>Binance Futuros Signal Lab — Escáner & Backtester TP1-TP3</title>
-  <link rel="stylesheet" href="/static/styles.css?v=19" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
 </head>
 <body>
   <header class="topbar">
@@ -55,11 +55,14 @@
               <option value="volume">💎 Mayor Volumen Primero</option>
             </select>
           </div>
-          <div class="control-group" style="min-width:160px;">
+          <div class="control-group" style="min-width:190px;">
             <select id="bestTf">
-              <option value="1h" selected>⏱️ 1h (Todo el mercado)</option>
-              <option value="both">🔥 1h + 30m (Total)</option>
-              <option value="30m">⚡ 30m (Rápidas)</option>
+              <option value="15m" selected>⚡ 15m (Entradas YA · Todo)</option>
+              <option value="5m">🚀 5m (Scalping YA · Todo)</option>
+              <option value="fast">🔥 5m + 15m (Rápidas Total)</option>
+              <option value="30m">⏱️ 30m (Intradía · Todo)</option>
+              <option value="1h">🎯 1h (Precisión · Todo)</option>
+              <option value="both">🌐 15m + 1h (Rápidas + Precisión)</option>
             </select>
           </div>
           <div class="stat-chip"><span>Trampas Bloq.</span><strong id="blockedSqueezeStat" class="text-yellow">0</strong></div>
@@ -136,6 +139,8 @@
             <option value="16">16 pares</option>
             <option value="24" selected>24 pares</option>
             <option value="36">36 pares</option>
+            <option value="60">60 pares (Local)</option>
+            <option value="100">100 pares (Local)</option>
           </select>
         </div>
 
@@ -532,6 +537,6 @@
 
   <datalist id="futuresSymbolsList"></datalist>
 
-  <script src="/static/app.js?v=19"></script>
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>

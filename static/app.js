@@ -198,7 +198,7 @@ async function runBestSignals() {
   const progPct = document.getElementById("scanProgressPct");
   const progBar = document.getElementById("scanProgressBar");
   const mode = document.getElementById("bestMode")?.value || "combined";
-  const tfChoice = document.getElementById("bestTf")?.value || "1h";
+  const tfChoice = document.getElementById("bestTf")?.value || "15m";
 
   btn.disabled = true;
   btn.textContent = "Escaneando...";
@@ -222,24 +222,30 @@ async function runBestSignals() {
     if (uniEl && uni.universe_size) uniEl.textContent = uni.universe_size;
 
     const allSymbols = uni.symbols || [];
-    const bs1h = uni.batch_size_1h || 35;
-    const bs30m = uni.batch_size_30m || 18;
+    const bsMap = {
+      "15m": uni.batch_size_15m || 25,
+      "1h": uni.batch_size_1h || 25,
+      "5m": uni.batch_size_5m || 14,
+      "30m": uni.batch_size_30m || 14,
+    };
 
     const jobs = [];
-    if (tfChoice === "1h" || tfChoice === "both") {
-      for (let i = 0; i < allSymbols.length; i += bs1h) {
-        jobs.push({ tf: "1h", syms: allSymbols.slice(i, i + bs1h) });
+    const pushAllForTf = (tf, list) => {
+      const bs = bsMap[tf] || 25;
+      for (let i = 0; i < list.length; i += bs) {
+        jobs.push({ tf, syms: list.slice(i, i + bs) });
       }
-    }
-    if (tfChoice === "30m") {
-      for (let i = 0; i < allSymbols.length; i += bs30m) {
-        jobs.push({ tf: "30m", syms: allSymbols.slice(i, i + bs30m) });
-      }
+    };
+
+    if (tfChoice === "5m" || tfChoice === "15m" || tfChoice === "30m" || tfChoice === "1h") {
+      pushAllForTf(tfChoice, allSymbols);
+    } else if (tfChoice === "fast") {
+      // Priorizar 15m en todo el mercado + 5m en las top 140 más activas
+      pushAllForTf("15m", allSymbols);
+      pushAllForTf("5m", allSymbols.slice(0, cloudMode ? 80 : 160));
     } else if (tfChoice === "both") {
-      const topFor30m = allSymbols.slice(0, 100);
-      for (let i = 0; i < topFor30m.length; i += bs30m) {
-        jobs.push({ tf: "30m", syms: topFor30m.slice(i, i + bs30m) });
-      }
+      pushAllForTf("15m", allSymbols);
+      pushAllForTf("1h", allSymbols);
     }
 
     const totalItems = jobs.reduce((acc, j) => acc + j.syms.length, 0) || 1;

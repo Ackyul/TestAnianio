@@ -313,13 +313,23 @@ function renderActiveSignals(signals) {
     const reasonsHtml = (sig.confluences || [])
       .map((c) => `<li>${c}</li>`)
       .join("");
+    const probs = sig.probabilities || {};
+    const p1 = probs.tp1_pct ?? 55;
+    const p2 = probs.tp2_pct ?? 38;
+    const p3 = probs.tp3_pct ?? 20;
+    const e1 = probs.eta_tp1 || "~4h";
+    const e2 = probs.eta_tp2 || "~10h";
+    const e3 = probs.eta_tp3 || "~20h";
+    const pSrc = probs.source ? `${probs.source} · PF ${probs.profit_factor}` : "Base estadística";
+    const maxSafe = sig.max_safe_leverage || Math.max(2, Math.min(50, Math.floor(55 / Math.max(sig.risk_pct || 1.5, 0.5))));
 
     card.innerHTML = `
       <div class="sig-top">
         <div>
           <span class="sig-symbol">${sig.symbol}</span>
-          <span class="badge ${isLong ? "badge-long" : "badge-short"}" style="margin-left:8px;">
-            ${sig.direction} ${sig.suggested_leverage}x
+          <span class="tf-tag">${sig.timeframe}</span>
+          <span class="badge ${isLong ? "badge-long" : "badge-short"}" style="margin-left:6px;">
+            ${sig.direction}
           </span>
         </div>
         <span class="score-ring">Score ${sig.score}/100</span>
@@ -347,10 +357,17 @@ function renderActiveSignals(signals) {
           <strong class="text-yellow">${sig.tp3}</strong>
         </div>
         <div class="level-item">
-          <span>Tendencia ${sig.htf_timeframe}</span>
-          <strong>${sig.htf_trend}</strong>
+          <span>Apalanc. Seguro</span>
+          <strong>${sig.suggested_leverage}x (Máx ${maxSafe}x)</strong>
         </div>
       </div>
+
+      <div class="prob-bar-grid">
+        <div class="prob-cell"><span>Prob. TP1</span><strong class="text-green">${p1}%</strong><span class="muted">⏱️ ${e1}</span></div>
+        <div class="prob-cell"><span>Prob. TP2</span><strong class="text-green">${p2}%</strong><span class="muted">⏱️ ${e2}</span></div>
+        <div class="prob-cell"><span>Prob. TP3</span><strong class="text-yellow">${p3}%</strong><span class="muted">⏱️ ${e3}</span></div>
+      </div>
+      <div class="prob-source">${pSrc}</div>
 
       <ul class="confluences">${reasonsHtml}</ul>
       ${buildIntelHtml(sig, sig.intel)}

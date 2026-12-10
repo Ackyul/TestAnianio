@@ -208,7 +208,7 @@ def scan_market(
     results: List[dict] = []
     with ThreadPoolExecutor(max_workers=6) as pool:
         futs = [
-            pool.submit(_scan_one, sym, timeframe, min_score, ticker_map)
+            pool.submit(_scan_one, sym, timeframe, min_score, ticker_map, True)
             for sym in symbols
         ]
         for fut in as_completed(futs):

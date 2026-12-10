@@ -1,6 +1,7 @@
 // ==================== ESTADO GLOBAL ====================
 let autoRefreshTimer = null;
 let currentDetailSignal = null;
+let currentChartData = null;
 let cloudMode = false;
 let latestFng = null;
 const LOCAL_JOURNAL_KEY = "binance_signal_lab_journal_v1";
@@ -847,6 +848,8 @@ async function loadSymbolDetail() {
     setFngBadge(data.fear_and_greed);
     currentDetailSignal = data.signal;
     currentDetailSignal.intel = data.intel;
+    currentDetailSignal.pro_smc = data.pro_smc;
+    currentChartData = data;
 
     document.getElementById("chartTitle").textContent = `${data.signal.symbol} · ${data.signal.timeframe} (HTF ${data.signal.htf_timeframe})`;
     document.getElementById("fundingInfo").textContent =
@@ -870,7 +873,7 @@ async function loadSymbolDetail() {
 
     renderDetailSignalCard(data.signal);
     updateRiskCalculator();
-    drawCandleChart(data.candles, data.signal, data.sr_zones);
+    drawCandleChart(data.candles, data.signal, data.sr_zones, data.pro_smc);
   } catch (err) {
     errEl.textContent = `Error: ${err.message}`;
     errEl.classList.remove("hidden");
@@ -882,27 +885,47 @@ async function loadSymbolDetail() {
 
 function renderDetailSignalCard(sig) {
   const box = document.getElementById("detailSignalBody");
+  const probs = sig.probabilities || {};
+  const probBlock = probs.tp1_pct !== undefined
+    ? `
+      <div class="prob-bar-grid" style="margin-bottom:8px;">
+        <div class="prob-cell"><span>Prob. TP1</span><strong class="text-green">${probs.tp1_pct}%</strong><span class="muted">⏱️ ${probs.eta_tp1 || "~5h"}</span></div>
+        <div class="prob-cell"><span>Prob. TP2</span><strong class="text-green">${probs.tp2_pct}%</strong><span class="muted">⏱️ ${probs.eta_tp2 || "~12h"}</span></div>
+        <div class="prob-cell"><span>Prob. TP3</span><strong class="text-yellow">${probs.tp3_pct}%</strong><span class="muted">⏱️ ${probs.eta_tp3 || "~1d"}</span></div>
+      </div>
+      <div class="prob-source" style="margin-bottom:10px;">${probs.source || "Histórico"} · PF ${probs.profit_factor ?? "-"}</div>`
+    : "";
+
+  const smcNotes = (sig.pro_smc && sig.pro_smc.notes && sig.pro_smc.notes.length)
+    ? `<div class="intel-strip" style="margin-bottom:10px; flex-direction:column; gap:4px;"><strong>🏛️ Lectura SMC + Fibonacci:</strong>${sig.pro_smc.notes.map((n) => `<span>• ${n}</span>`).join("")}</div>`
+    : "";
+
   if (sig.direction === "NEUTRAL") {
     const reasons = (sig.confluences || []).map((c) => `<li>${c}</li>`).join("");
     box.innerHTML = `
       <p style="margin-bottom:10px;">No hay señal confirmada en este momento (Score <strong>${sig.score}/100</strong>).</p>
       <p class="muted" style="margin-bottom:8px;">Precio actual: <strong class="mono">${sig.price}</strong> · Tendencia ${sig.htf_timeframe}: <strong>${sig.htf_trend}</strong></p>
+      ${probBlock}
+      ${smcNotes}
       ${reasons ? `<ul class="confluences">${reasons}</ul>` : ""}
     `;
     return;
   }
 
   const reasons = (sig.confluences || []).map((c) => `<li>${c}</li>`).join("");
+  const maxSafe = sig.max_safe_leverage || Math.max(2, Math.min(50, Math.floor(55 / Math.max(sig.risk_pct || 1.5, 0.5))));
   box.innerHTML = `
-    <div class="levels-grid" style="margin-bottom:12px;">
+    <div class="levels-grid" style="margin-bottom:10px;">
       <div class="level-item"><span>Entrada</span><strong>${sig.entry_low} - ${sig.entry_high}</strong></div>
       <div class="level-item"><span>Stop Loss (-${sig.risk_pct}%)</span><strong class="text-red">${sig.stop_loss}</strong></div>
       <div class="level-item"><span>TP1 (${sig.rr_tp1}R · 40%)</span><strong class="text-green">${sig.tp1}</strong></div>
       <div class="level-item"><span>TP2 (${sig.rr_tp2}R · 35%)</span><strong class="text-green">${sig.tp2}</strong></div>
       <div class="level-item"><span>TP3 (${sig.rr_tp3}R · 25%)</span><strong class="text-yellow">${sig.tp3}</strong></div>
-      <div class="level-item"><span>Apalanc. Sugerido</span><strong>${sig.suggested_leverage}x</strong></div>
+      <div class="level-item"><span>Apalanc. Seguro</span><strong>${sig.suggested_leverage}x (Máx ${maxSafe}x)</strong></div>
     </div>
-    <ul class="confluences" style="margin-bottom:12px;">${reasons}</ul>
+    ${probBlock}
+    ${smcNotes}
+    <ul class="confluences" style="margin-bottom:10px;">${reasons}</ul>
     <div style="margin-bottom:12px; display:flex; flex-direction:column; gap:6px;">${buildIntelHtml(sig, sig.intel)}</div>
     <div style="display:flex; gap:8px;">
       <button id="btnSaveDetailSig" class="btn btn-success btn-sm" style="flex:1;">📌 Guardar Entrada</button>
@@ -949,7 +972,7 @@ function updateRiskCalculator() {
   }
 }
 
-function drawCandleChart(candles, signal, srZones = null) {
+function drawCandleChart(candles, signal, srZones = null, proSmc = null) {
   const canvas = document.getElementById("candleCanvas");
   const ctx = canvas.getContext("2d");
   const W = canvas.width;
@@ -1030,8 +1053,64 @@ function drawCandleChart(candles, signal, srZones = null) {
     ctx.fillRect(futureStartX, Math.min(yEnt, ySl), futureW, Math.abs(ySl - yEnt));
   }
 
+  const showSR = document.getElementById("chkSR")?.checked ?? true;
+  const showFVG = document.getElementById("chkFVG")?.checked ?? true;
+  const showOB = document.getElementById("chkOB")?.checked ?? true;
+  const showFib = document.getElementById("chkFib")?.checked ?? true;
+
+  // Dibujar Zona Dorada de Fibonacci (0.618 - 0.65)
+  if (showFib && proSmc && proSmc.fib) {
+    const fib = proSmc.fib;
+    const y618 = yOf(fib.f618);
+    const y65 = yOf(fib.f65);
+    const topY = Math.min(y618, y65);
+    const hBox = Math.max(3, Math.abs(y65 - y618));
+    if (fib.f618 >= minP && fib.f618 <= maxP) {
+      ctx.fillStyle = "rgba(252, 213, 53, 0.13)";
+      ctx.fillRect(padL, topY, totalPlotW, hBox);
+      ctx.fillStyle = "rgba(252, 213, 53, 0.9)";
+      ctx.font = "bold 9px sans-serif";
+      ctx.fillText(`FIB 0.618 (${fib.f618.toPrecision(5)})`, padL + 6, topY - 3);
+    }
+  }
+
+  // Dibujar Fair Value Gaps (FVG sin rellenar)
+  if (showFVG && proSmc && proSmc.fvgs) {
+    proSmc.fvgs.forEach((fvg) => {
+      if (fvg.high < minP || fvg.low > maxP) return;
+      const xStart = xOf(Math.max(0, Math.min(candles.length - 1, fvg.idx)));
+      const yTop = yOf(fvg.high);
+      const yBot = yOf(fvg.low);
+      ctx.fillStyle =
+        fvg.type === "BULLISH" ? "rgba(56, 189, 248, 0.14)" : "rgba(245, 158, 11, 0.14)";
+      ctx.fillRect(xStart, yTop, futureStartX - xStart, Math.max(2, yBot - yTop));
+      ctx.fillStyle = fvg.type === "BULLISH" ? "#38bdf8" : "#f59e0b";
+      ctx.font = "bold 8.5px sans-serif";
+      ctx.fillText("FVG", xStart + 4, yTop + 9);
+    });
+  }
+
+  // Dibujar Order Blocks institucionales (OB)
+  if (showOB && proSmc && proSmc.order_blocks) {
+    proSmc.order_blocks.forEach((ob) => {
+      if (ob.high < minP || ob.low > maxP) return;
+      const xStart = xOf(Math.max(0, Math.min(candles.length - 1, ob.idx)));
+      const yTop = yOf(ob.high);
+      const yBot = yOf(ob.low);
+      ctx.fillStyle =
+        ob.type === "BULLISH" ? "rgba(14, 203, 129, 0.18)" : "rgba(246, 70, 93, 0.18)";
+      ctx.fillRect(xStart, yTop, W - padR - xStart, Math.max(3, yBot - yTop));
+      ctx.strokeStyle = ob.type === "BULLISH" ? "rgba(14, 203, 129, 0.65)" : "rgba(246, 70, 93, 0.65)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(xStart, yTop, W - padR - xStart, Math.max(3, yBot - yTop));
+      ctx.fillStyle = ob.type === "BULLISH" ? "#0ecb81" : "#f6465d";
+      ctx.font = "bold 9px sans-serif";
+      ctx.fillText(ob.type === "BULLISH" ? "OB ALCISTA" : "OB BAJISTA", xStart + 4, yTop - 3);
+    });
+  }
+
   // Dibujar Techos (Resistencias) y Pisos (Soportes) automáticos de puntos altos/bajos anteriores
-  if (srZones) {
+  if (showSR && srZones) {
     (srZones.resistances || []).forEach((rVal) => {
       if (rVal < minP || rVal > maxP) return;
       const y = yOf(rVal);
@@ -1459,6 +1538,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
   ["calcCapital", "calcRiskPct", "calcLeverage"].forEach((id) => {
     document.getElementById(id).addEventListener("input", updateRiskCalculator);
+  });
+
+  ["chkSR", "chkFVG", "chkOB", "chkFib"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", () => {
+      if (currentChartData) {
+        drawCandleChart(
+          currentChartData.candles,
+          currentChartData.signal,
+          currentChartData.sr_zones,
+          currentChartData.pro_smc
+        );
+      }
+    });
   });
 
   document.getElementById("btnRunBacktest").addEventListener("click", runBacktestUI);

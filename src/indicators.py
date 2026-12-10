@@ -345,3 +345,126 @@ def detect_sr_zones(
     res_above = sorted([r for r in all_res if r >= price * 0.998], key=lambda x: x - price)[:3]
     sup_below = sorted([s for s in all_sup if s <= price * 1.002], key=lambda x: price - x)[:3]
     return {"resistances": res_above, "supports": sup_below}
+
+
+
+def detect_pro_smc(
+    opens: np.ndarray,
+    highs: np.ndarray,
+    lows: np.ndarray,
+    closes: np.ndarray,
+    atr_arr: np.ndarray,
+    tail: int = 120,
+) -> Dict[str, object]:
+    """
+    Detecta estructuras profesionales Smart Money Concepts (SMC) + Fibonacci Golden Pocket
+    sobre la ventana visible del gráfico (`tail` velas):
+    - Fair Value Gaps (FVG) sin mitigar (máx 2 alcistas + 2 bajistas más recientes)
+    - Order Blocks (OB) institucionales (1 alcista + 1 bajista más relevantes)
+    - Zona Dorada de Fibonacci (0.50, 0.618, 0.65) del impulso dominante
+    """
+    n = len(closes)
+    start = max(0, n - tail)
+    o = opens[start:]
+    h = highs[start:]
+    l = lows[start:]
+    c = closes[start:]
+    a = atr_arr[start:]
+    m = len(c)
+    if m < 25:
+        return {"fvgs": [], "order_blocks": [], "fib": None, "notes": []}
+
+    cur_price = float(c[-1])
+
+    # 1. Fair Value Gaps (FVG) de 3 velas que aún no han sido rellenados por completo
+    fvgs = []
+    for k in range(2, m - 1):
+        atr_k = float(a[k]) if not np.isnan(a[k]) else (float(h[k] - l[k]) or 1e-6)
+        if l[k] > h[k - 2] and (l[k] - h[k - 2]) >= atr_k * 0.25:
+            gap_low = float(h[k - 2])
+            gap_high = float(l[k])
+            mitigated = bool(np.min(l[k + 1 :]) <= gap_low) if k + 1 < m else False
+            if not mitigated:
+                fvgs.append({"type": "BULLISH", "idx": k - 1, "low": gap_low, "high": gap_high})
+        if h[k] < l[k - 2] and (l[k - 2] - h[k]) >= atr_k * 0.25:
+            gap_low = float(h[k])
+            gap_high = float(l[k - 2])
+            mitigated = bool(np.max(h[k + 1 :]) >= gap_high) if k + 1 < m else False
+            if not mitigated:
+                fvgs.append({"type": "BEARISH", "idx": k - 1, "low": gap_low, "high": gap_high})
+
+    bull_fvgs = [x for x in fvgs if x["type"] == "BULLISH"][-2:]
+    bear_fvgs = [x for x in fvgs if x["type"] == "BEARISH"][-2:]
+    selected_fvgs = bull_fvgs + bear_fvgs
+
+    # 2. Order Blocks (última vela contraria antes de un impulso fuerte > 1.4 ATR)
+    bull_obs = []
+    bear_obs = []
+    for k in range(2, m - 3):
+        atr_k = float(a[k]) if not np.isnan(a[k]) else 0.0
+        if atr_k <= 0:
+            continue
+        if c[k] < o[k] and (float(np.max(c[k + 1 : k + 3])) - float(h[k])) >= atr_k * 1.4:
+            if float(l[k]) < cur_price:
+                bull_obs.append({"type": "BULLISH", "idx": k, "low": float(l[k]), "high": float(o[k])})
+        if c[k] > o[k] and (float(l[k]) - float(np.min(c[k + 1 : k + 3]))) >= atr_k * 1.4:
+            if float(h[k]) > cur_price:
+                bear_obs.append({"type": "BEARISH", "idx": k, "low": float(o[k]), "high": float(h[k])})
+
+    selected_obs = []
+    if bull_obs:
+        selected_obs.append(bull_obs[-1])
+    if bear_obs:
+        selected_obs.append(bear_obs[-1])
+
+    # 3. Fibonacci Golden Pocket (0.50, 0.618, 0.65) del swing dominante en últimas 80 velas
+    win = min(80, m)
+    h_sub = h[-win:]
+    l_sub = l[-win:]
+    hi_idx = int(np.argmax(h_sub))
+    lo_idx = int(np.argmin(l_sub))
+    swing_hi = float(h_sub[hi_idx])
+    swing_lo = float(l_sub[lo_idx])
+    span = swing_hi - swing_lo
+    fib = None
+    if span > 0:
+        if hi_idx < lo_idx:
+            fib = {
+                "trend": "BEARISH",
+                "high": swing_hi,
+                "low": swing_lo,
+                "f50": swing_lo + span * 0.50,
+                "f618": swing_lo + span * 0.618,
+                "f65": swing_lo + span * 0.65,
+            }
+        else:
+            fib = {
+                "trend": "BULLISH",
+                "high": swing_hi,
+                "low": swing_lo,
+                "f50": swing_hi - span * 0.50,
+                "f618": swing_hi - span * 0.618,
+                "f65": swing_hi - span * 0.65,
+            }
+
+    notes = []
+    if fib:
+        gp_lo = min(fib["f618"], fib["f65"])
+        gp_hi = max(fib["f618"], fib["f65"])
+        if gp_lo * 0.995 <= cur_price <= gp_hi * 1.005:
+            notes.append(f"Precio en Zona Dorada Fibonacci 0.618–0.65 ({gp_lo:.5g} – {gp_hi:.5g})")
+        else:
+            notes.append(f"Zona Dorada Fib 0.618: {fib['f618']:.5g}")
+    if selected_obs:
+        for ob in selected_obs:
+            lbl = "OB Alcista (soporte)" if ob["type"] == "BULLISH" else "OB Bajista (resistencia)"
+            notes.append(f"{lbl}: {ob['low']:.5g} – {ob['high']:.5g}")
+    if selected_fvgs:
+        notes.append(f"{len(selected_fvgs)} hueco(s) FVG sin rellenar visibles en el gráfico")
+
+    return {
+        "fvgs": selected_fvgs,
+        "order_blocks": selected_obs,
+        "fib": fib,
+        "notes": notes,
+    }

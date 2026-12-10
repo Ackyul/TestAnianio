@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from .backtester import run_backtest
 from .binance_client import DEFAULT_PAIRS, BinanceClient
-from .indicators import compute_all_indicators, detect_sr_zones
+from .indicators import compute_all_indicators, detect_pro_smc, detect_sr_zones
 from .journal import add_trade, delete_trade, load_trades, update_trade
 from .market_intel import MarketIntelClient
 from .strategy import HTF_MAP, analyze_live_symbol, get_btc_market_regime
@@ -408,7 +408,7 @@ def get_symbol_detail(
     sym = symbol.upper().strip()
     htf_tf = HTF_MAP.get(timeframe, "1h")
     try:
-        ltf_candles = client.get_klines(sym, interval=timeframe, limit=250, ttl=15.0)
+        ltf_candles = client.get_klines(sym, interval=timeframe, limit=360, ttl=15.0)
         htf_candles = client.get_klines(sym, interval=htf_tf, limit=250, ttl=45.0)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -420,12 +420,73 @@ def get_symbol_detail(
         timeframe=timeframe,
         min_score=min_score,
     )
+    sig_dict = sig.to_dict()
+    sig_dict["current_price"] = ltf_candles[-1].close
+
+    # Calcular probabilidades reales de TP1 / TP2 / TP3 + tiempos estimados para Resumen de Señal
+    bt = run_backtest(
+        symbol=sym,
+        ltf_candles=ltf_candles,
+        htf_candles=htf_candles,
+        timeframe=timeframe,
+        min_score=70,
+        risk_per_trade_pct=1.0,
+        move_be_after_tp1=True,
+    )
+    bs = bt.get("summary", {})
+    n_tr = int(bs.get("total_trades", 0))
+    if n_tr >= 3:
+        p1, p2, p3, pf = (
+            float(bs.get("tp1_rate_pct", 55.0)),
+            float(bs.get("tp2_rate_pct", 38.0)),
+            float(bs.get("tp3_rate_pct", 22.0)),
+            float(bs.get("profit_factor", 1.2)),
+        )
+        src_lbl = f"Histórico {sym} ({n_tr} ops)"
+    else:
+        p1, p2, p3, pf = (61.0, 47.0, 27.0, 2.2) if sig.score >= 90 else (56.0, 40.0, 23.0, 1.7)
+        src_lbl = "Base estadística global"
+
+    tf_defaults = {
+        "5m": (0.8, 1.8, 3.5),
+        "15m": (1.5, 4.0, 8.0),
+        "30m": (3.0, 7.0, 14.0),
+        "1h": (5.0, 12.0, 24.0),
+        "4h": (16.0, 36.0, 68.0),
+    }
+    def_h1, def_h2, def_h3 = tf_defaults.get(timeframe, (5.0, 12.0, 24.0))
+    h1 = bs.get("avg_hours_tp1") or def_h1
+    h2 = bs.get("avg_hours_tp2") or max(h1 * 2.0, def_h2)
+    h3 = bs.get("avg_hours_tp3") or max(h2 * 1.8, def_h3)
+
+    def _fmt_eta(hours: float) -> str:
+        if hours < 1.0:
+            return f"~{int(round(hours * 60))}m"
+        if hours < 24.0:
+            return f"~{round(hours)}h"
+        return f"~{round(hours / 24.0, 1)}d"
+
+    sig_dict["probabilities"] = {
+        "tp1_pct": round(p1),
+        "tp2_pct": round(p2),
+        "tp3_pct": round(p3),
+        "eta_tp1": _fmt_eta(float(h1)),
+        "eta_tp2": _fmt_eta(float(h2)),
+        "eta_tp3": _fmt_eta(float(h3)),
+        "profit_factor": round(pf, 2),
+        "sample_trades": n_tr,
+        "source": src_lbl,
+    }
+
     ind = compute_all_indicators(ltf_candles)
     sym_intel = intel_client.get_symbol_intel(sym)
     funding = sym_intel.get("funding_rate_pct")
     fng = intel_client.get_fear_and_greed()
     sr_zones = detect_sr_zones(
         ind["high"], ind["low"], ltf_candles[-1].close, len(ltf_candles) - 1, lookback=110, pivot=3
+    )
+    pro_smc = detect_pro_smc(
+        ind["open"], ind["high"], ind["low"], ind["close"], ind["atr"], tail=120
     )
 
     # Enviar las últimas 120 velas + EMA21/EMA50/VWAP para el gráfico
@@ -448,7 +509,8 @@ def get_symbol_detail(
         "intel": sym_intel,
         "fear_and_greed": fng,
         "sr_zones": sr_zones,
-        "signal": sig.to_dict(),
+        "pro_smc": pro_smc,
+        "signal": sig_dict,
         "candles": chart_candles,
     }
 

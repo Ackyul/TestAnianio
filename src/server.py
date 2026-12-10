@@ -305,9 +305,9 @@ def get_top_signals(
     for sym, items in by_symbol.items():
         items.sort(
             key=lambda x: (
-                1 if x["score"] >= 85 else 0,
-                tf_priority.get(x["timeframe"], 0),
                 x["score"],
+                (x.get("probabilities") or {}).get("profit_factor", 0.0),
+                tf_priority.get(x["timeframe"], 0),
             ),
             reverse=True,
         )

@@ -391,6 +391,85 @@ class BinanceClient:
         self._set_cached(cache_key, result)
         return result
 
+    def get_all_active_futures(
+        self, mode: str = "combined", min_volume_usdt: float = 500_000.0
+    ) -> List[dict]:
+        """
+        Devuelve TODOS los pares activos de Binance Futuros USDT-M (sin truncar),
+        ordenados para que las monedas de mayor liquidez e impulso salgan en los primeros lotes.
+        """
+        cache_key = f"all_active_futures:{mode}:{int(min_volume_usdt)}"
+        cached = self._get_cached(cache_key, ttl=120.0)
+        if cached is not None:
+            return cached  # type: ignore[return-value]
+
+        valid_futures = self.get_futures_symbols_set()
+        data = self._request_json("/fapi/v1/ticker/24hr", "/api/v3/ticker/24hr", {})
+        if not isinstance(data, list):
+            return [
+                {"symbol": s, "price": 0.0, "change_24h": 0.0, "volume_usdt": 0.0}
+                for s in DEFAULT_PAIRS
+            ]
+
+        usdt_pairs: List[dict] = []
+        for item in data:
+            sym = str(item.get("symbol", ""))
+            if not sym.endswith("USDT") or "_" in sym:
+                continue
+            if sym not in valid_futures:
+                continue
+            if any(sym.startswith(p) for p in EXCLUDED_PREFIXES):
+                continue
+            try:
+                qv = float(item.get("quoteVolume", 0.0))
+                price = float(item.get("lastPrice", 0.0))
+                chg = float(item.get("priceChangePercent", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if qv < min_volume_usdt or price <= 0:
+                continue
+            if 0.985 <= price <= 1.015 and abs(chg) < 0.4:
+                continue
+            usdt_pairs.append(
+                {
+                    "symbol": sym,
+                    "price": price,
+                    "change_24h": round(chg, 2),
+                    "volume_usdt": round(qv, 2),
+                }
+            )
+
+        by_vol = sorted(usdt_pairs, key=lambda x: x["volume_usdt"], reverse=True)
+        by_movers = sorted(
+            usdt_pairs,
+            key=lambda x: abs(x["change_24h"]) * math.log10(max(x["volume_usdt"], 10.0)),
+            reverse=True,
+        )
+
+        if mode == "volume":
+            result = by_vol
+        elif mode == "movers":
+            result = by_movers
+        else:
+            # combined: primeros 25 top volumen + primeros 35 más explosivos + el resto del mercado por actividad
+            selected: List[dict] = []
+            seen: set[str] = set()
+            for item in by_vol[:25]:
+                selected.append(item)
+                seen.add(item["symbol"])
+            for item in by_movers[:45]:
+                if item["symbol"] not in seen:
+                    selected.append(item)
+                    seen.add(item["symbol"])
+            for item in by_movers:
+                if item["symbol"] not in seen:
+                    selected.append(item)
+                    seen.add(item["symbol"])
+            result = selected
+
+        self._set_cached(cache_key, result)
+        return result
+
     def get_prices_map(self, symbols: List[str]) -> Dict[str, float]:
         """Obtiene precios actuales de mercado para una lista de símbolos en una sola llamada."""
         if not symbols:

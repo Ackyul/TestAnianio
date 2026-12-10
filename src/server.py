@@ -278,23 +278,39 @@ def scan_market(
     }
 
 
-def _scan_fast_1h(symbol: str, ticker_map: dict) -> Optional[dict]:
+def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optional[dict]:
     """
-    Escaneo ultra-rápido (1 sola llamada HTTP de 500 velas 1h -> construye 4h en memoria).
-    Permite barrer 50-80 monedas de todo Binance Futuros en pocos segundos.
+    Escaneo ultra-rápido por moneda:
+    - En '1h': 1 sola llamada HTTP (900 velas 1h -> construye 225 velas 4h en memoria).
+    - En '30m': 500 velas 30m + 220 velas 4h.
     """
     try:
-        ltf_candles = client.get_klines(symbol, interval="1h", limit=900, ttl=30.0)
-        if len(ltf_candles) < 250:
-            return None
-        htf_candles = resample_candles(ltf_candles, INTERVAL_MS["4h"])
-        if len(htf_candles) < 205:
-            return None
+        if timeframe == "1h":
+            ltf_candles = client.get_klines(symbol, interval="1h", limit=900, ttl=30.0)
+            if len(ltf_candles) < 250:
+                return None
+            htf_candles = resample_candles(ltf_candles, INTERVAL_MS["4h"])
+            if len(htf_candles) < 205:
+                return None
+            tf_ms = 60 * 60 * 1000
+            fresh_limit = 65
+            def_h1, def_h2, def_h3 = 14.0, 24.0, 36.0
+        else:
+            ltf_candles = client.get_klines(symbol, interval="30m", limit=500, ttl=25.0)
+            if len(ltf_candles) < 160:
+                return None
+            htf_candles = client.get_klines(symbol, interval="4h", limit=220, ttl=60.0)
+            if len(htf_candles) < 205:
+                return None
+            tf_ms = 30 * 60 * 1000
+            fresh_limit = 35
+            def_h1, def_h2, def_h3 = 8.0, 15.0, 22.0
+
         sig = analyze_live_symbol(
             symbol=symbol,
             ltf_candles=ltf_candles,
             htf_candles=htf_candles,
-            timeframe="1h",
+            timeframe=timeframe,
             min_score=75,
         )
         if sig.direction == "NEUTRAL" or sig.signal_status != "EN_ZONA":
@@ -302,10 +318,10 @@ def _scan_fast_1h(symbol: str, ticker_map: dict) -> Optional[dict]:
 
         d = sig.to_dict()
         d["current_price"] = ltf_candles[-1].close
-        trigger_close_ms = sig.timestamp + 60 * 60 * 1000
+        trigger_close_ms = sig.timestamp + tf_ms
         age_mins = max(1, int((time.time() * 1000 - trigger_close_ms) / 60000))
         d["age_minutes"] = age_mins
-        d["is_fresh"] = sig.signal_age_bars == 0 and age_mins <= 65
+        d["is_fresh"] = sig.signal_age_bars == 0 and age_mins <= fresh_limit
         tinfo = ticker_map.get(symbol, {})
         d["change_24h"] = tinfo.get("change_24h", 0.0)
         d["volume_usdt"] = tinfo.get("volume_usdt", 0.0)
@@ -314,7 +330,7 @@ def _scan_fast_1h(symbol: str, ticker_map: dict) -> Optional[dict]:
             symbol=symbol,
             ltf_candles=ltf_candles,
             htf_candles=htf_candles,
-            timeframe="1h",
+            timeframe=timeframe,
             min_score=70,
             risk_per_trade_pct=1.0,
             move_be_after_tp1=True,
@@ -334,9 +350,9 @@ def _scan_fast_1h(symbol: str, ticker_map: dict) -> Optional[dict]:
         if n_tr >= 3 and (pf < 1.35 or p_tp1 < 50.0):
             return None
 
-        h1 = float(s.get("avg_hours_tp1") or 14.0)
-        h2 = max(float(s.get("avg_hours_tp2") or 24.0), h1 * 1.45)
-        h3 = max(float(s.get("avg_hours_tp3") or 36.0), h2 * 1.45)
+        h1 = float(s.get("avg_hours_tp1") or def_h1)
+        h2 = max(float(s.get("avg_hours_tp2") or def_h2), h1 * 1.45)
+        h3 = max(float(s.get("avg_hours_tp3") or def_h3), h2 * 1.45)
 
         def _fmt_eta(hours: float) -> str:
             if hours < 1.0:
@@ -356,10 +372,14 @@ def _scan_fast_1h(symbol: str, ticker_map: dict) -> Optional[dict]:
             "sample_trades": n_tr,
             "source": source_lbl,
         }
-        d["confirmed_timeframes"] = ["1h"]
+        d["confirmed_timeframes"] = [timeframe]
         return d
     except Exception:
         return None
+
+
+def _scan_fast_1h(symbol: str, ticker_map: dict) -> Optional[dict]:
+    return _scan_fast_tf(symbol, ticker_map, timeframe="1h")
 
 
 @app.get("/api/top-signals")
@@ -472,6 +492,137 @@ def get_top_signals(
         "blocked_btc_count": blocked_btc,
         "elite_count": len(elite),
         "high_quality_count": len(high_quality),
+        "elite": elite,
+        "high_quality": high_quality,
+    }
+
+
+@app.get("/api/market-universe")
+def get_market_universe(
+    mode: str = Query(default="combined", pattern="^(combined|movers|volume)$"),
+):
+    """
+    Devuelve en <0.5s la lista COMPLETA de todos los pares activos de Binance Futuros USDT-M
+    ordenados por prioridad, junto al régimen de BTC y Fear & Greed, para escaneo por lotes en vivo.
+    """
+    universe_size = len(client.get_futures_symbols_set())
+    try:
+        pairs = client.get_all_active_futures(mode=mode, min_volume_usdt=500_000.0)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    fng = intel_client.get_fear_and_greed()
+    btc_regime = _get_cached_btc_regime()
+
+    return {
+        "source_mode": client.source_mode,
+        "fear_and_greed": fng,
+        "btc_regime": btc_regime,
+        "mode": mode,
+        "universe_size": universe_size,
+        "total_active": len(pairs),
+        "symbols": [p["symbol"] for p in pairs],
+        "batch_size_1h": 25 if IS_VERCEL else 45,
+        "batch_size_30m": 14 if IS_VERCEL else 28,
+    }
+
+
+@app.get("/api/scan-batch")
+def scan_market_batch(
+    symbols: str = Query(..., min_length=3),
+    timeframe: str = Query(default="1h", pattern="^(30m|1h)$"),
+):
+    """
+    Escanea un lote específico de símbolos (hasta 50 por llamada) en ~3-4 segundos.
+    Diseñado para barrer el 100% del mercado de Binance Futuros sin timeout en Vercel ni en PC.
+    """
+    raw_syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    batch_syms = raw_syms[:50]
+    if not batch_syms:
+        return {
+            "scanned": 0,
+            "blocked_btc_count": 0,
+            "blocked_squeeze_count": 0,
+            "elite": [],
+            "high_quality": [],
+        }
+
+    # Mapa rápido de volumen/cambio 24h desde caché
+    ticker_map: dict = {}
+    try:
+        all_p = client.get_all_active_futures(mode="combined", min_volume_usdt=500_000.0)
+        ticker_map = {p["symbol"]: p for p in all_p}
+    except Exception:
+        pass
+
+    candidates: List[dict] = []
+    workers = 18 if IS_VERCEL else 14
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_scan_fast_tf, sym, ticker_map, timeframe) for sym in batch_syms]
+        for fut in as_completed(futs):
+            res = fut.result()
+            if res is not None:
+                candidates.append(res)
+
+    btc_regime = _get_cached_btc_regime()
+    allowed_alt_dir = btc_regime.get("allowed_alt_dir", "BOTH")
+    blocked_squeeze = 0
+    blocked_btc = 0
+    elite: List[dict] = []
+    high_quality: List[dict] = []
+
+    if candidates:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            intel_futs = {
+                pool.submit(intel_client.get_symbol_intel, item["symbol"]): item
+                for item in candidates
+            }
+            for fut in as_completed(intel_futs):
+                item = intel_futs[fut]
+                try:
+                    intel = fut.result()
+                except Exception:
+                    intel = None
+                item["intel"] = intel
+
+                probs = item.get("probabilities") or {}
+                # 1. Filtro Director de Bitcoin (con excepción de fuerza propia 90+ y PF >= 1.80)
+                if item["symbol"] != "BTCUSDT" and allowed_alt_dir in ("LONG", "SHORT"):
+                    if item["direction"] != allowed_alt_dir:
+                        is_decoupled_beast = (
+                            item["score"] >= 90
+                            and probs.get("profit_factor", 0.0) >= 1.80
+                            and probs.get("tp1_pct", 0) >= 60
+                        )
+                        if not is_decoupled_beast:
+                            blocked_btc += 1
+                            continue
+                        item["decoupled"] = True
+                        item["confirmed_timeframes"] = [timeframe, "🚀 Fuerza Propia"]
+
+                # 2. Escudo Anti-Squeeze
+                if intel:
+                    sq = intel.get("squeeze_alert")
+                    if sq == "SHORT_SQUEEZE_RISK" and item["direction"] == "SHORT":
+                        blocked_squeeze += 1
+                        continue
+                    if sq == "LONG_SQUEEZE_RISK" and item["direction"] == "LONG":
+                        blocked_squeeze += 1
+                        continue
+
+                if item["score"] >= 85:
+                    item["tier"] = "ELITE"
+                    elite.append(item)
+                else:
+                    item["tier"] = "HIGH"
+                    high_quality.append(item)
+
+    return {
+        "source_mode": client.source_mode,
+        "timeframe": timeframe,
+        "scanned": len(batch_syms),
+        "blocked_btc_count": blocked_btc,
+        "blocked_squeeze_count": blocked_squeeze,
         "elite": elite,
         "high_quality": high_quality,
     }

@@ -8,7 +8,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Signal Lab" />
   <title>Binance Futuros Signal Lab — Escáner & Backtester TP1-TP3</title>
-  <link rel="stylesheet" href="/static/styles.css?v=17" />
+  <link rel="stylesheet" href="/static/styles.css?v=19" />
 </head>
 <body>
   <header class="topbar">
@@ -42,21 +42,39 @@
     <section id="tab-best" class="tab-panel active">
       <div class="elite-banner">
         <div>
-          <h2>⭐ Mejores Señales (Todos los Futuros USDT-M)</h2>
+          <h2>⭐ Mejores Señales (100% del Mercado Futuros USDT-M)</h2>
           <p class="muted" style="margin-top:4px;">
-            Pre-escanea los <strong id="universeStat">513</strong> pares reales de Binance Futuros y analiza a fondo los de mayor volumen + altcoins explosivas del día (niveles congelados, sin stablecoins y con tiempos estimados).
+            Escanea en vivo <strong>TODAS</strong> las monedas activas de Binance Futuros (<strong id="universeStat">513</strong> pares totales) lote por lote sin perder ninguna oportunidad. Incluye <strong>Excepción de Fuerza Propia (90+)</strong> para LONGs desacoplados.
           </p>
         </div>
         <div class="elite-banner-actions">
-          <div class="control-group" style="min-width:190px;">
+          <div class="control-group" style="min-width:170px;">
             <select id="bestMode">
               <option value="combined" selected>🌐 Combinado (Vol + Explosivas)</option>
-              <option value="movers">🔥 Solo Altcoins Explosivas</option>
-              <option value="volume">💎 Solo Top Volumen</option>
+              <option value="movers">🔥 Más Explosivas Primero</option>
+              <option value="volume">💎 Mayor Volumen Primero</option>
+            </select>
+          </div>
+          <div class="control-group" style="min-width:160px;">
+            <select id="bestTf">
+              <option value="1h" selected>⏱️ 1h (Todo el mercado)</option>
+              <option value="both">🔥 1h + 30m (Total)</option>
+              <option value="30m">⚡ 30m (Rápidas)</option>
             </select>
           </div>
           <div class="stat-chip"><span>Trampas Bloq.</span><strong id="blockedSqueezeStat" class="text-yellow">0</strong></div>
-          <button id="btnScanBest" class="btn btn-primary">Actualizar Señales</button>
+          <button id="btnScanBest" class="btn btn-primary">Escanear Todo</button>
+          <button id="btnStopBestScan" class="btn btn-secondary hidden">⏹️ Detener</button>
+        </div>
+      </div>
+
+      <div id="fullScanProgress" class="scan-progress-box hidden">
+        <div class="scan-progress-top">
+          <span id="scanProgressText">📡 Iniciando escaneo completo de Binance Futuros...</span>
+          <strong id="scanProgressPct" class="mono text-yellow">0%</strong>
+        </div>
+        <div class="scan-progress-track">
+          <div id="scanProgressBar" class="scan-progress-fill" style="width: 0%;"></div>
         </div>
       </div>
 
@@ -514,6 +532,6 @@
 
   <datalist id="futuresSymbolsList"></datalist>
 
-  <script src="/static/app.js?v=18"></script>
+  <script src="/static/app.js?v=19"></script>
 </body>
 </html>

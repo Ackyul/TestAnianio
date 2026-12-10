@@ -1053,3 +1053,36 @@ canvas {
     font-size: 12px;
   }
 }
+
+/* ==================== BARRA DE PROGRESO ESCANEO COMPLETO ==================== */
+.scan-progress-box {
+  background: var(--surface);
+  border: 1px solid rgba(240, 185, 11, 0.35);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+}
+
+.scan-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.scan-progress-track {
+  width: 100%;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.scan-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #f0b90b, #0ecb81);
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}

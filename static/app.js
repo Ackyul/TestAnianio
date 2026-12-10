@@ -160,47 +160,172 @@ function copySignal(sig) {
   );
 }
 
-// ==================== TAB 0: MEJORES SEÑALES (AUTO MULTI-TF) ====================
-async function runBestSignals() {
+// ==================== TAB 0: MEJORES SEÑALES (ESCANEO 100% DEL MERCADO EN VIVO) ====================
+let bestScanRunId = 0;
+
+function stopBestSignalsScan() {
+  bestScanRunId += 1;
   const btn = document.getElementById("btnScanBest");
+  const stopBtn = document.getElementById("btnStopBestScan");
+  const progText = document.getElementById("scanProgressText");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "Escanear Todo";
+  }
+  if (stopBtn) stopBtn.classList.add("hidden");
+  if (progText) progText.textContent = "⏹️ Escaneo detenido por el usuario (mostrando señales encontradas hasta ahora).";
+}
+
+function sortBestList(arr) {
+  return arr.sort((a, b) => {
+    const fa = a.is_fresh ? 0 : 1;
+    const fb = b.is_fresh ? 0 : 1;
+    if (fa !== fb) return fa - fb;
+    const aa = a.age_minutes ?? 9999;
+    const ab = b.age_minutes ?? 9999;
+    if (aa !== ab) return aa - ab;
+    return (b.score || 0) - (a.score || 0);
+  });
+}
+
+async function runBestSignals() {
+  const runId = ++bestScanRunId;
+  const btn = document.getElementById("btnScanBest");
+  const stopBtn = document.getElementById("btnStopBestScan");
   const errEl = document.getElementById("bestError");
+  const progBox = document.getElementById("fullScanProgress");
+  const progText = document.getElementById("scanProgressText");
+  const progPct = document.getElementById("scanProgressPct");
+  const progBar = document.getElementById("scanProgressBar");
   const mode = document.getElementById("bestMode")?.value || "combined";
+  const tfChoice = document.getElementById("bestTf")?.value || "1h";
 
   btn.disabled = true;
-  btn.textContent = "Buscando...";
+  btn.textContent = "Escaneando...";
+  stopBtn?.classList.remove("hidden");
   errEl.classList.add("hidden");
+  progBox?.classList.remove("hidden");
+  if (progText) progText.textContent = "📡 Cargando lista completa de Binance Futuros USDT-M...";
+  if (progPct) progPct.textContent = "0%";
+  if (progBar) progBar.style.width = "3%";
 
   try {
-    const resp = await fetch(`/api/top-signals?limit=60&mode=${mode}`);
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || "Error buscando mejores señales");
+    const uniResp = await fetch(`/api/market-universe?mode=${mode}`);
+    const uni = await uniResp.json();
+    if (!uniResp.ok) throw new Error(uni.detail || "Error obteniendo universo de mercado");
+    if (runId !== bestScanRunId) return;
 
-    setSourceBadge(data.source_mode);
-    setFngBadge(data.fear_and_greed);
-    setBtcRegimeBadge(data.btc_regime);
+    setSourceBadge(uni.source_mode);
+    setFngBadge(uni.fear_and_greed);
+    setBtcRegimeBadge(uni.btc_regime);
     const uniEl = document.getElementById("universeStat");
-    if (uniEl && data.universe_size) uniEl.textContent = data.universe_size;
-    const blkEl = document.getElementById("blockedSqueezeStat");
-    if (blkEl) blkEl.textContent = (data.blocked_squeeze_count || 0) + (data.blocked_btc_count || 0);
-    renderTierGrid("eliteSignalsGrid", "eliteCountPill", data.elite || [], true);
-    renderTierGrid("highSignalsGrid", "highCountPill", data.high_quality || [], false);
+    if (uniEl && uni.universe_size) uniEl.textContent = uni.universe_size;
+
+    const allSymbols = uni.symbols || [];
+    const bs1h = uni.batch_size_1h || 35;
+    const bs30m = uni.batch_size_30m || 18;
+
+    const jobs = [];
+    if (tfChoice === "1h" || tfChoice === "both") {
+      for (let i = 0; i < allSymbols.length; i += bs1h) {
+        jobs.push({ tf: "1h", syms: allSymbols.slice(i, i + bs1h) });
+      }
+    }
+    if (tfChoice === "30m") {
+      for (let i = 0; i < allSymbols.length; i += bs30m) {
+        jobs.push({ tf: "30m", syms: allSymbols.slice(i, i + bs30m) });
+      }
+    } else if (tfChoice === "both") {
+      const topFor30m = allSymbols.slice(0, 100);
+      for (let i = 0; i < topFor30m.length; i += bs30m) {
+        jobs.push({ tf: "30m", syms: topFor30m.slice(i, i + bs30m) });
+      }
+    }
+
+    const totalItems = jobs.reduce((acc, j) => acc + j.syms.length, 0) || 1;
+    let scannedItems = 0;
+    let blockedTotal = 0;
+    const signalsBySymbol = new Map();
+
+    // Limpiar grids al iniciar nuevo escaneo
+    renderTierGrid("eliteSignalsGrid", "eliteCountPill", [], true, true);
+    renderTierGrid("highSignalsGrid", "highCountPill", [], false, true);
+
+    for (const job of jobs) {
+      if (runId !== bestScanRunId) return;
+      try {
+        const bResp = await fetch(
+          `/api/scan-batch?symbols=${encodeURIComponent(job.syms.join(","))}&timeframe=${job.tf}`
+        );
+        const bData = await bResp.json();
+        if (runId !== bestScanRunId) return;
+        if (bResp.ok) {
+          blockedTotal += (bData.blocked_btc_count || 0) + (bData.blocked_squeeze_count || 0);
+          const incoming = [...(bData.elite || []), ...(bData.high_quality || [])];
+          incoming.forEach((sig) => {
+            const existing = signalsBySymbol.get(sig.symbol);
+            if (!existing) {
+              signalsBySymbol.set(sig.symbol, sig);
+            } else {
+              // Combinar temporalidades confirmadas si coincide la dirección
+              const mergedTfs = Array.from(
+                new Set([...(existing.confirmed_timeframes || [existing.timeframe]), ...(sig.confirmed_timeframes || [sig.timeframe])])
+              );
+              const best = (sig.score || 0) > (existing.score || 0) ? sig : existing;
+              best.confirmed_timeframes = mergedTfs;
+              signalsBySymbol.set(sig.symbol, best);
+            }
+          });
+        }
+      } catch (_batchErr) {
+        // Si un lote falla por red, continuamos con los demás lotes sin detener el escaneo total
+      }
+
+      scannedItems += job.syms.length;
+      const pct = Math.min(100, Math.round((scannedItems / totalItems) * 100));
+      const allFound = Array.from(signalsBySymbol.values());
+      const eliteList = sortBestList(allFound.filter((s) => (s.score || 0) >= 85));
+      const highList = sortBestList(allFound.filter((s) => (s.score || 0) < 85));
+
+      const blkEl = document.getElementById("blockedSqueezeStat");
+      if (blkEl) blkEl.textContent = blockedTotal;
+      if (progPct) progPct.textContent = `${pct}%`;
+      if (progBar) progBar.style.width = `${pct}%`;
+      if (progText) {
+        progText.textContent =
+          pct < 100
+            ? `📡 Escaneando TODO Binance Futuros (${job.tf}): ${scannedItems} / ${totalItems} análisis · ⭐ ${eliteList.length} Élite · ✅ ${highList.length} Alta Calidad`
+            : `✅ Escaneo completo terminado: ${allSymbols.length} monedas activas analizadas · ⭐ ${eliteList.length} Élite · ✅ ${highList.length} Alta Calidad`;
+      }
+
+      renderTierGrid("eliteSignalsGrid", "eliteCountPill", eliteList, true, pct < 100);
+      renderTierGrid("highSignalsGrid", "highCountPill", highList, false, pct < 100);
+    }
   } catch (err) {
+    if (runId !== bestScanRunId) return;
     errEl.textContent = `Error: ${err.message}`;
     errEl.classList.remove("hidden");
   } finally {
-    btn.disabled = false;
-    btn.textContent = "Actualizar Señales";
+    if (runId === bestScanRunId) {
+      btn.disabled = false;
+      btn.textContent = "Escanear Todo";
+      stopBtn?.classList.add("hidden");
+    }
   }
 }
 
-function renderTierGrid(gridId, pillId, signals, isElite) {
+function renderTierGrid(gridId, pillId, signals, isElite, isScanning = false) {
   const grid = document.getElementById(gridId);
   document.getElementById(pillId).textContent = signals.length;
 
   if (!signals.length) {
+    if (isScanning) {
+      grid.innerHTML = `<div class="empty-state">🔍 Buscando en todos los pares de Binance Futuros... las señales irán apareciendo aquí al instante.</div>`;
+      return;
+    }
     grid.innerHTML = isElite
-      ? `<div class="empty-state">No hay señales Élite (Score 80–89) en este momento.<br/><span class="muted">El sistema solo muestra entradas con ventaja estadística probada. Se actualiza automáticamente cada 60s.</span></div>`
-      : `<div class="empty-state">No hay señales secundarias (Score 75–79) en este momento.</div>`;
+      ? `<div class="empty-state">No hay señales Élite (Score 85–100) en todo el mercado en este momento.<br/><span class="muted">El sistema solo muestra entradas con ventaja estadística probada y sin trampas.</span></div>`
+      : `<div class="empty-state">No hay señales de Alta Calidad (Score 75–84) en este momento.</div>`;
     return;
   }
 
@@ -1529,7 +1654,9 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("btnScanBest").addEventListener("click", runBestSignals);
+  document.getElementById("btnStopBestScan")?.addEventListener("click", stopBestSignalsScan);
   document.getElementById("bestMode")?.addEventListener("change", runBestSignals);
+  document.getElementById("bestTf")?.addEventListener("change", runBestSignals);
   document.getElementById("btnScanNow").addEventListener("click", runScan);
   document.getElementById("autoRefreshToggle").addEventListener("change", setupAutoRefresh);
 

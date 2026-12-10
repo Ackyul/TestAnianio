@@ -181,18 +181,18 @@ def _scan_one(
                 # Base estadística validada en los 8 pares principales si hay pocas ops en este par
                 p_tp1, p_tp2, p_tp3, pf = (61.0, 47.0, 27.0, 2.2) if sig.score >= 90 else (56.0, 40.0, 23.0, 1.7)
                 source_lbl = "Base estadística global"
-            # Tiempos estimados de llegada (histórico real de esta moneda o respaldo por temporalidad)
+            # Tiempos estimados de llegada (mediana real de esta moneda, siempre progresiva TP1 < TP2 < TP3)
             tf_defaults = {
-                "5m": (0.8, 1.8, 3.5),
-                "15m": (1.5, 4.0, 8.0),
-                "30m": (3.0, 7.0, 14.0),
-                "1h": (5.0, 12.0, 24.0),
-                "4h": (16.0, 36.0, 68.0),
+                "5m": (1.0, 2.2, 4.0),
+                "15m": (3.0, 6.0, 10.0),
+                "30m": (8.0, 15.0, 22.0),
+                "1h": (14.0, 24.0, 36.0),
+                "4h": (24.0, 48.0, 72.0),
             }
-            def_h1, def_h2, def_h3 = tf_defaults.get(timeframe, (5.0, 12.0, 24.0))
-            h1 = s.get("avg_hours_tp1") or def_h1
-            h2 = s.get("avg_hours_tp2") or max(h1 * 2.0, def_h2)
-            h3 = s.get("avg_hours_tp3") or max(h2 * 1.8, def_h3)
+            def_h1, def_h2, def_h3 = tf_defaults.get(timeframe, (14.0, 24.0, 36.0))
+            h1 = float(s.get("avg_hours_tp1") or def_h1)
+            h2 = max(float(s.get("avg_hours_tp2") or def_h2), h1 * 1.45)
+            h3 = max(float(s.get("avg_hours_tp3") or def_h3), h2 * 1.45)
 
             def _fmt_eta(hours: float) -> str:
                 if hours < 1.0:
@@ -484,16 +484,16 @@ def get_symbol_detail(
         src_lbl = "Base estadística global"
 
     tf_defaults = {
-        "5m": (0.8, 1.8, 3.5),
-        "15m": (1.5, 4.0, 8.0),
-        "30m": (3.0, 7.0, 14.0),
-        "1h": (5.0, 12.0, 24.0),
-        "4h": (16.0, 36.0, 68.0),
+        "5m": (1.0, 2.2, 4.0),
+        "15m": (3.0, 6.0, 10.0),
+        "30m": (8.0, 15.0, 22.0),
+        "1h": (14.0, 24.0, 36.0),
+        "4h": (24.0, 48.0, 72.0),
     }
-    def_h1, def_h2, def_h3 = tf_defaults.get(timeframe, (5.0, 12.0, 24.0))
-    h1 = bs.get("avg_hours_tp1") or def_h1
-    h2 = bs.get("avg_hours_tp2") or max(h1 * 2.0, def_h2)
-    h3 = bs.get("avg_hours_tp3") or max(h2 * 1.8, def_h3)
+    def_h1, def_h2, def_h3 = tf_defaults.get(timeframe, (14.0, 24.0, 36.0))
+    h1 = float(bs.get("avg_hours_tp1") or def_h1)
+    h2 = max(float(bs.get("avg_hours_tp2") or def_h2), h1 * 1.45)
+    h3 = max(float(bs.get("avg_hours_tp3") or def_h3), h2 * 1.45)
 
     def _fmt_eta(hours: float) -> str:
         if hours < 1.0:

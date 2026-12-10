@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+import numpy as np
+
 from .binance_client import Candle
 from .indicators import compute_all_indicators
 from .strategy import HTF_MAP, evaluate_bar, fmt_price, get_htf_bias
@@ -335,9 +337,9 @@ def run_backtest(
         "tp1_hits": tp1_hits,
         "tp2_hits": tp2_hits,
         "tp3_hits": tp3_hits,
-        "avg_hours_tp1": round(sum(h1_vals) / len(h1_vals), 1) if h1_vals else None,
-        "avg_hours_tp2": round(sum(h2_vals) / len(h2_vals), 1) if h2_vals else None,
-        "avg_hours_tp3": round(sum(h3_vals) / len(h3_vals), 1) if h3_vals else None,
+        "avg_hours_tp1": round(float(np.median(h1_vals)), 1) if h1_vals else None,
+        "avg_hours_tp2": round(float(np.median(h2_vals)), 1) if h2_vals else None,
+        "avg_hours_tp3": round(float(np.median(h3_vals)), 1) if h3_vals else None,
         "profit_factor": profit_factor,
         "expectancy_r": expectancy_r,
         "net_return_pct": round(equity - 100.0, 2),

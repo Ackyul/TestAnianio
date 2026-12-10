@@ -19,6 +19,7 @@ from .indicators import compute_all_indicators
 def forecast_at_index(
     closes: np.ndarray,
     ema21: np.ndarray,
+    ema50: np.ndarray,
     rsi_arr: np.ndarray,
     atr_arr: np.ndarray,
     i: int,
@@ -27,37 +28,40 @@ def forecast_at_index(
     top_k: int = 15,
 ) -> Optional[Dict[str, object]]:
     """
-    Pronostica las próximas `horizon` velas a partir del índice `i` usando ÚNICAMENTE
-    patrones históricos cerrados antes de `i - horizon` (cero fuga de datos futuros).
+    Pronosticador v2 (Mismo Régimen EMA50 + Drift Estructural):
+    Busca los `top_k` patrones históricos más parecidos dentro del MISMO régimen de tendencia
+    (sobre/bajo EMA50) sin lookahead bias, y los combina con drift estructural amortiguado.
     """
-    if i < window + horizon + 40:
+    if i < window + horizon + 55:
         return None
     cur_c = float(closes[i])
     cur_atr = float(atr_arr[i])
-    if cur_c <= 0 or np.isnan(cur_atr) or cur_atr <= 0 or np.isnan(ema21[i]) or np.isnan(rsi_arr[i]):
+    e21_i, e50_i, rsi_i = float(ema21[i]), float(ema50[i]), float(rsi_arr[i])
+    if cur_c <= 0 or any(np.isnan(x) for x in (cur_atr, e21_i, e50_i, rsi_i)) or cur_atr <= 0:
         return None
 
-    # Vector actual: retornos normalizados por ATR de las últimas `window` velas + estado RSI/EMA21
+    cur_regime = 1 if cur_c >= e50_i else -1
     cur_slice = closes[i - window : i + 1]
     cur_rets = np.diff(cur_slice) / cur_atr
     cur_norm = np.linalg.norm(cur_rets)
     if cur_norm < 1e-6:
         return None
     cur_vec = cur_rets / cur_norm
-    cur_ema_dist = (cur_c - float(ema21[i])) / cur_atr
-    cur_rsi_z = (float(rsi_arr[i]) - 50.0) / 25.0
+    cur_ema_dist = (cur_c - e21_i) / cur_atr
+    cur_rsi_z = (rsi_i - 50.0) / 25.0
 
-    # Buscar los top_k patrones más parecidos en el pasado (dejando margen de `horizon` velas)
     max_cand = i - horizon - 1
-    min_cand = max(window + 25, i - 900)
-    if max_cand <= min_cand + top_k:
+    min_cand = max(window + 55, i - 900)
+    if max_cand <= min_cand + 8:
         return None
 
     scored = []
-    # Paso de 2 velas para evitar seleccionar patrones casi idénticos consecutivos
     for j in range(min_cand, max_cand, 2):
-        atr_j = float(atr_arr[j])
-        if np.isnan(atr_j) or atr_j <= 0 or np.isnan(ema21[j]) or np.isnan(rsi_arr[j]):
+        atr_j, e21_j, e50_j, rsi_j = float(atr_arr[j]), float(ema21[j]), float(ema50[j]), float(rsi_arr[j])
+        if any(np.isnan(x) for x in (atr_j, e21_j, e50_j, rsi_j)) or atr_j <= 0:
+            continue
+        reg_j = 1 if float(closes[j]) >= e50_j else -1
+        if reg_j != cur_regime:
             continue
         sub = closes[j - window : j + 1]
         rets = np.diff(sub) / atr_j
@@ -65,20 +69,18 @@ def forecast_at_index(
         if rn < 1e-6:
             continue
         vec = rets / rn
-        # Similitud coseno de la forma de velas + cercanía de contexto (EMA21 y RSI)
         shape_sim = float(np.dot(cur_vec, vec))
-        ema_diff = abs(((float(closes[j]) - float(ema21[j])) / atr_j) - cur_ema_dist)
-        rsi_diff = abs(((float(rsi_arr[j]) - 50.0) / 25.0) - cur_rsi_z)
-        total_sim = shape_sim - 0.12 * ema_diff - 0.10 * rsi_diff
+        ema_diff = abs(((float(closes[j]) - e21_j) / atr_j) - cur_ema_dist)
+        rsi_diff = abs(((rsi_j - 50.0) / 25.0) - cur_rsi_z)
+        total_sim = shape_sim - 0.15 * ema_diff - 0.12 * rsi_diff
         scored.append((total_sim, j, atr_j))
 
-    if len(scored) < top_k:
+    if len(scored) < 6:
         return None
 
     scored.sort(key=lambda x: x[0], reverse=True)
     best = scored[:top_k]
 
-    # Construir trayectorias futuras normalizadas en múltiplos de ATR y re-escalar al ATR actual
     future_paths = []
     weights = []
     for sim, j, atr_j in best:
@@ -86,7 +88,6 @@ def forecast_at_index(
         fut_c = closes[j + 1 : j + 1 + horizon]
         if len(fut_c) < horizon:
             continue
-        # Cambio en unidades de ATR respecto al cierre de j, aplicado al precio/ATR actual
         delta_atr = (fut_c - base_j) / atr_j
         projected_prices = cur_c + delta_atr * cur_atr
         future_paths.append(projected_prices)
@@ -95,15 +96,28 @@ def forecast_at_index(
     if len(future_paths) < 5:
         return None
 
-    paths_arr = np.array(future_paths, dtype=np.float64)  # (K, horizon)
+    paths_arr = np.array(future_paths, dtype=np.float64)
     w_arr = np.array(weights, dtype=np.float64)
     w_arr = w_arr / np.sum(w_arr)
 
-    mean_path = np.sum(paths_arr * w_arr[:, None], axis=0)
+    analog_path = np.sum(paths_arr * w_arr[:, None], axis=0)
+
+    # Drift estructural amortiguado (tendencia EMA21 vs EMA50 + freno por sobreextensión)
+    slope_atr = (e21_i - e50_i) / cur_atr
+    dist_50 = (cur_c - e50_i) / cur_atr
+    drift_per_bar = float(np.clip(slope_atr * 0.08, -0.18, 0.18))
+    if dist_50 > 3.2 and rsi_i > 70:
+        drift_per_bar -= 0.12
+    elif dist_50 < -3.2 and rsi_i < 30:
+        drift_per_bar += 0.12
+
+    steps = np.arange(1, horizon + 1, dtype=np.float64)
+    struct_path = cur_c + drift_per_bar * cur_atr * steps
+
+    mean_path = 0.65 * analog_path + 0.35 * struct_path
     p25_path = np.percentile(paths_arr, 25, axis=0)
     p75_path = np.percentile(paths_arr, 75, axis=0)
 
-    # Consenso direccional en el horizonte final (y a mitad del horizonte)
     end_deltas = paths_arr[:, -1] - cur_c
     up_count = int(np.sum(end_deltas > 0))
     down_count = int(np.sum(end_deltas < 0))
@@ -132,12 +146,12 @@ def forecast_at_index(
 def forecast_live_candles(
     candles: List[Candle], window: int = 20, horizon: int = 12, top_k: int = 15
 ) -> Optional[Dict[str, object]]:
-    """Ejecuta el pronosticador sobre la última vela cerrada de una moneda."""
+    """Ejecuta el pronosticador v2 sobre la última vela cerrada de una moneda."""
     if len(candles) < 120:
         return None
     ind = compute_all_indicators(candles)
     idx = len(candles) - 1
     return forecast_at_index(
-        ind["close"], ind["ema21"], ind["rsi"], ind["atr"], idx,
+        ind["close"], ind["ema21"], ind["ema50"], ind["rsi"], ind["atr"], idx,
         window=window, horizon=horizon, top_k=top_k,
     )

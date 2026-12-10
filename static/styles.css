@@ -488,6 +488,7 @@ body {
 .dot-ema21 { background: #fcd535; }
 .dot-ema50 { background: #a855f7; }
 .dot-vwap { background: #38bdf8; }
+.dot-proj { background: #22d3ee; }
 
 canvas {
   width: 100%;

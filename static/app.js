@@ -944,11 +944,14 @@ function drawCandleChart(candles, signal) {
   if (!candles || !candles.length) return;
 
   const padL = 14;
-  const padR = 86;
+  const padR = 92;
   const padT = 18;
   const padB = 26;
-  const plotW = W - padL - padR;
+  const totalPlotW = W - padL - padR;
+  const futureW = Math.round(totalPlotW * 0.24); // 24% espacio futuro a la derecha para proyección
+  const plotW = totalPlotW - futureW;
   const plotH = H - padT - padB;
+  const futureStartX = padL + plotW;
 
   let minP = Infinity;
   let maxP = -Infinity;
@@ -965,12 +968,24 @@ function drawCandleChart(candles, signal) {
   }
 
   const range = maxP - minP || 1;
-  minP -= range * 0.05;
-  maxP += range * 0.05;
+  minP -= range * 0.06;
+  maxP += range * 0.06;
 
   const yOf = (p) => padT + ((maxP - p) / (maxP - minP)) * plotH;
   const stepX = plotW / candles.length;
   const xOf = (idx) => padL + idx * stepX + stepX / 2;
+
+  // Fondo sutil para la zona de proyección futura
+  ctx.fillStyle = "rgba(34, 211, 238, 0.03)";
+  ctx.fillRect(futureStartX, padT, futureW, plotH);
+  ctx.save();
+  ctx.setLineDash([3, 3]);
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
+  ctx.beginPath();
+  ctx.moveTo(futureStartX, padT);
+  ctx.lineTo(futureStartX, H - padB);
+  ctx.stroke();
+  ctx.restore();
 
   // Grid horizontal
   ctx.strokeStyle = "#1e2530";
@@ -985,6 +1000,19 @@ function drawCandleChart(candles, signal) {
     ctx.lineTo(W - padR, y);
     ctx.stroke();
     ctx.fillText(p.toPrecision(6), W - padR + 6, y + 4);
+  }
+
+  // Zonas sombreadas estilo TradingView (Profit verde / Riesgo rojo) en la zona futura
+  if (signal && signal.direction !== "NEUTRAL") {
+    const yEnt = yOf(signal.price);
+    const ySl = yOf(signal.stop_loss);
+    const yTp3 = yOf(signal.tp3);
+
+    ctx.fillStyle = "rgba(14, 203, 129, 0.09)";
+    ctx.fillRect(futureStartX, Math.min(yEnt, yTp3), futureW, Math.abs(yTp3 - yEnt));
+
+    ctx.fillStyle = "rgba(246, 70, 93, 0.10)";
+    ctx.fillRect(futureStartX, Math.min(yEnt, ySl), futureW, Math.abs(ySl - yEnt));
   }
 
   // Velas
@@ -1034,7 +1062,11 @@ function drawCandleChart(candles, signal) {
   drawLine("ema50", "#a855f7");
   drawLine("vwap", "#38bdf8");
 
-  // Niveles de señal (SL, Entry, TP1, TP2, TP3)
+  // Niveles de señal (SL, Entry, TP1, TP2, TP3) + Línea de Proyección Esperada
+  const lastCandle = candles[candles.length - 1];
+  const lastX = xOf(candles.length - 1);
+  const lastY = yOf(lastCandle.close);
+
   if (signal && signal.direction !== "NEUTRAL") {
     const levels = [
       { label: "TP3", price: signal.tp3, color: "#fcd535" },
@@ -1048,7 +1080,7 @@ function drawCandleChart(candles, signal) {
       ctx.save();
       ctx.setLineDash([5, 4]);
       ctx.strokeStyle = lvl.color;
-      ctx.lineWidth = 1.3;
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(padL, y);
       ctx.lineTo(W - padR, y);
@@ -1061,6 +1093,76 @@ function drawCandleChart(candles, signal) {
       ctx.font = "bold 10px ui-monospace, monospace";
       ctx.fillText(`${lvl.label} ${lvl.price}`, W - padR + 5, y + 3);
     });
+
+    // Trayectoria proyectada realista (retesteo -> TP1 -> breve retroceso -> TP2 -> TP3)
+    const isLong = signal.direction === "LONG";
+    const rDist = Math.abs(signal.price - signal.stop_loss);
+    const retestP = isLong ? signal.price - rDist * 0.22 : signal.price + rDist * 0.22;
+    const pullAfterTp1 = isLong ? signal.tp1 - rDist * 0.35 : signal.tp1 + rDist * 0.35;
+    const pullAfterTp2 = isLong ? signal.tp2 - rDist * 0.35 : signal.tp2 + rDist * 0.35;
+
+    const pathPts = [
+      { x: lastX, y: lastY, tag: null },
+      { x: futureStartX + futureW * 0.14, y: yOf(retestP), tag: null },
+      { x: futureStartX + futureW * 0.36, y: yOf(signal.tp1), tag: "TP1" },
+      { x: futureStartX + futureW * 0.48, y: yOf(pullAfterTp1), tag: null },
+      { x: futureStartX + futureW * 0.68, y: yOf(signal.tp2), tag: "TP2" },
+      { x: futureStartX + futureW * 0.78, y: yOf(pullAfterTp2), tag: null },
+      { x: futureStartX + futureW * 0.94, y: yOf(signal.tp3), tag: "TP3" },
+    ];
+
+    ctx.save();
+    ctx.strokeStyle = "#22d3ee";
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    pathPts.forEach((pt, idx) => {
+      if (idx === 0) ctx.moveTo(pt.x, pt.y);
+      else ctx.lineTo(pt.x, pt.y);
+    });
+    ctx.stroke();
+    ctx.restore();
+
+    // Puntos clave sobre la trayectoria proyectada
+    pathPts.forEach((pt) => {
+      if (!pt.tag) return;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = pt.tag === "TP3" ? "#fcd535" : "#22d3ee";
+      ctx.fill();
+      ctx.fillStyle = "#e2e8f0";
+      ctx.font = "bold 10px sans-serif";
+      ctx.fillText(pt.tag, pt.x - 10, pt.y + (isLong ? -9 : 14));
+    });
+
+    // Etiqueta superior de la zona de proyección
+    ctx.fillStyle = "#22d3ee";
+    ctx.font = "bold 10px sans-serif";
+    ctx.fillText("PROYECCIÓN ESPERADA", futureStartX + 8, padT + 12);
+  } else {
+    // En NEUTRAL: proyectar dirección estimada suave según pendiente de EMA21 y tendencia HTF
+    const recent = candles.slice(-12);
+    const eFirst = recent[0]?.ema21 ?? lastCandle.close;
+    const eLast = lastCandle.ema21 ?? lastCandle.close;
+    const slope = (eLast - eFirst) / Math.max(1, recent.length);
+    const targetP = lastCandle.close + slope * 14;
+    const clampedTarget = Math.max(minP + range * 0.08, Math.min(maxP - range * 0.08, targetP));
+    const endX = futureStartX + futureW * 0.85;
+    const endY = yOf(clampedTarget);
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(34, 211, 238, 0.7)";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(lastX, lastY);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10px sans-serif";
+    ctx.fillText("TENDENCIA EST.", futureStartX + 8, padT + 12);
   }
 }
 

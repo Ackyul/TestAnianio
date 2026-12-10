@@ -278,14 +278,14 @@ def get_top_signals(
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    target_tfs = ("30m", "1h", "4h")
-    tf_priority = {"1h": 3, "30m": 2, "4h": 1}
+    target_tfs = ("5m", "30m", "1h", "4h")
+    tf_priority = {"1h": 4, "30m": 3, "4h": 2, "5m": 1}
 
     raw_hits: List[dict] = []
     workers = 12 if IS_VERCEL else 8
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futs = [
-            pool.submit(_scan_one, sym, tf, 75, ticker_map, True)
+            pool.submit(_scan_one, sym, tf, 85 if tf == "5m" else 75, ticker_map, True)
             for sym in symbols
             for tf in target_tfs
         ]
@@ -296,10 +296,21 @@ def get_top_signals(
             # Solo señales frescas (excluir las que ya tocaron TP1 o se alejaron demasiado)
             if res.get("signal_status") != "EN_ZONA":
                 continue
-            # Filtro de calidad por moneda: descartar pares donde la estrategia pierde en histórico
             probs = res.get("probabilities") or {}
-            if probs.get("sample_trades", 0) >= 4 and probs.get("profit_factor", 1.5) < 1.0:
-                continue
+            # Regla ultra-estricta para 5m: recién salida, Score >= 85, PF >= 1.50 y Prob. TP1 >= 55%
+            if res["timeframe"] == "5m":
+                if (
+                    not res.get("is_fresh")
+                    or res["score"] < 85
+                    or probs.get("sample_trades", 0) < 4
+                    or probs.get("profit_factor", 0.0) < 1.50
+                    or probs.get("tp1_pct", 0) < 55
+                ):
+                    continue
+            else:
+                # Filtro de calidad por moneda para 30m/1h/4h
+                if probs.get("sample_trades", 0) >= 4 and probs.get("profit_factor", 1.5) < 1.0:
+                    continue
             if res["score"] >= 75:
                 raw_hits.append(res)
 

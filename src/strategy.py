@@ -510,7 +510,7 @@ def analyze_live_symbol(
 
     if active_sig is not None:
         active_sig.signal_age_bars = max(0, last_closed - active_bar_idx)
-        # Comprobar si el precio actual sigue cerca de la zona de entrada
+        # Comprobar si el precio actual sigue realmente cerca de la zona de entrada (máx 40% hacia TP1)
         if active_sig.signal_status != "TP1_ALCANZADO":
             r_dist = abs(active_sig.price - active_sig.stop_loss)
             move_toward_tp = (
@@ -518,7 +518,7 @@ def analyze_live_symbol(
                 if active_sig.direction == "LONG"
                 else (active_sig.price - current_price)
             )
-            if r_dist > 0 and move_toward_tp > r_dist * 0.55:
+            if r_dist > 0 and move_toward_tp > r_dist * 0.40:
                 active_sig.signal_status = "ALEJADA"
             else:
                 active_sig.signal_status = "EN_ZONA"

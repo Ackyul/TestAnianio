@@ -7,6 +7,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
+import time
 from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -129,6 +130,13 @@ def _scan_one(
         )
         d = sig.to_dict()
         d["current_price"] = ltf_candles[-1].close
+        # Calcular antigüedad real en minutos desde la vela gatillo
+        tf_mins_map = {"5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240}
+        bar_mins = tf_mins_map.get(timeframe, 60)
+        trigger_close_ms = sig.timestamp + bar_mins * 60 * 1000
+        age_mins = max(1, int((time.time() * 1000 - trigger_close_ms) / 60000))
+        d["age_minutes"] = age_mins
+        d["is_fresh"] = sig.signal_age_bars == 0 and age_mins <= bar_mins + 5
         tinfo = ticker_map.get(symbol, {})
         d["change_24h"] = tinfo.get("change_24h", 0.0)
         d["volume_usdt"] = tinfo.get("volume_usdt", 0.0)
@@ -339,11 +347,20 @@ def get_top_signals(
                     item["tier"] = "HIGH"
                     high_quality.append(item)
 
+    # Ordenar primero las MÁS RECIENTES (menor age_minutes / recién salidas) para entradas al momento
     elite.sort(
-        key=lambda x: (len(x["confirmed_timeframes"]), x["score"]), reverse=True
+        key=lambda x: (
+            0 if x.get("is_fresh") else 1,
+            x.get("age_minutes", 9999),
+            -x["score"],
+        )
     )
     high_quality.sort(
-        key=lambda x: (len(x["confirmed_timeframes"]), x["score"]), reverse=True
+        key=lambda x: (
+            0 if x.get("is_fresh") else 1,
+            x.get("age_minutes", 9999),
+            -x["score"],
+        )
     )
 
     return {

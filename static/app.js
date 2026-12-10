@@ -192,7 +192,11 @@ function renderTierGrid(gridId, pillId, signals, isElite) {
     const e3 = probs.eta_tp3 || "~1d";
     const pSrc = probs.source ? `${probs.source} · PF ${probs.profit_factor}` : "Base estadística";
     const maxSafe = sig.max_safe_leverage || Math.max(2, Math.min(50, Math.floor(55 / Math.max(sig.risk_pct || 1.5, 0.5))));
-    const ageTxt = sig.signal_age_bars > 0 ? `Activa hace ${sig.signal_age_bars} velas (niveles fijos)` : "Señal nueva (niveles fijos)";
+    const mins = sig.age_minutes || 1;
+    const ageFmt = mins < 60 ? `hace ${mins}m` : `hace ${(mins / 60).toFixed(1)}h`;
+    const statusLabel = sig.is_fresh
+      ? `⚡ <strong>RECIÉN SALIDA</strong> (${ageFmt})`
+      : `🟢 <strong>EN ZONA</strong> (${ageFmt})`;
 
     card.innerHTML = `
       <div class="sig-top">
@@ -207,7 +211,7 @@ function renderTierGrid(gridId, pillId, signals, isElite) {
       </div>
 
       <div class="live-strip">
-        <span>🟢 <strong>EN ZONA</strong> · ${ageTxt}</span>
+        <span>${statusLabel}</span>
         <span class="mono">Actual: <strong>${sig.current_price || sig.price}</strong></span>
       </div>
 

@@ -10,7 +10,7 @@ from pathlib import Path
 import time
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -29,6 +29,23 @@ IS_VERCEL = os.environ.get("VERCEL") == "1"
 
 app = FastAPI(title="Binance Futuros Signal Lab", version="1.0.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.middleware("http")
+async def vercel_cdn_cache_middleware(request: Request, call_next):
+    """En Vercel activa caché CDN Edge para reducir drásticamente invocaciones y CPU gratuito."""
+    response = await call_next(request)
+    if IS_VERCEL and request.method == "GET" and response.status_code == 200:
+        path = request.url.path
+        if path == "/api/symbols":
+            response.headers["Cache-Control"] = "public, s-maxage=3600, stale-while-revalidate=7200"
+        elif path == "/api/news":
+            response.headers["Cache-Control"] = "public, s-maxage=180, stale-while-revalidate=300"
+        elif path in ("/api/health", "/api/market-universe"):
+            response.headers["Cache-Control"] = "public, s-maxage=45, stale-while-revalidate=60"
+        elif path == "/api/scan-batch":
+            response.headers["Cache-Control"] = "public, s-maxage=25, stale-while-revalidate=30"
+    return response
 
 client = BinanceClient()
 intel_client = MarketIntelClient()

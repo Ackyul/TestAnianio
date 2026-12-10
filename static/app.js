@@ -60,14 +60,27 @@ function setSourceBadge(mode) {
   document.getElementById("lastUpdate").textContent = new Date().toLocaleTimeString("es-ES");
 }
 
+let newsLoaded = false;
+
 async function loadSymbolsAutocomplete() {
   try {
+    const dl = document.getElementById("futuresSymbolsList");
+    if (!dl) return;
+    // Caché local de 24h para ahorrar invocaciones en Vercel
+    const cachedRaw = localStorage.getItem("bsl_symbols_cache_v1");
+    if (cachedRaw) {
+      const parsed = JSON.parse(cachedRaw);
+      if (parsed && Array.isArray(parsed.symbols) && Date.now() - (parsed.ts || 0) < 86400000) {
+        dl.innerHTML = parsed.symbols.map((s) => `<option value="${s}"></option>`).join("");
+        return;
+      }
+    }
     const resp = await fetch("/api/symbols");
     if (!resp.ok) return;
     const data = await resp.json();
-    const dl = document.getElementById("futuresSymbolsList");
-    if (!dl || !Array.isArray(data.symbols)) return;
+    if (!Array.isArray(data.symbols)) return;
     dl.innerHTML = data.symbols.map((s) => `<option value="${s}"></option>`).join("");
+    localStorage.setItem("bsl_symbols_cache_v1", JSON.stringify({ ts: Date.now(), symbols: data.symbols }));
   } catch {
     // silencioso
   }
@@ -136,6 +149,10 @@ function switchTab(tabName) {
   document.querySelectorAll(".tab-panel").forEach((p) => {
     p.classList.toggle("active", p.id === `tab-${tabName}`);
   });
+  if (tabName === "news" && !newsLoaded) {
+    newsLoaded = true;
+    loadNews();
+  }
 }
 
 function formatSignalForCopy(sig) {
@@ -160,8 +177,9 @@ function copySignal(sig) {
   );
 }
 
-// ==================== TAB 0: MEJORES SEÑALES (ESCANEO 100% DEL MERCADO EN VIVO) ====================
+// ==================== TAB 0: MEJORES SEÑALES (100% EN LOCAL / AHORRO EN VERCEL) ====================
 let bestScanRunId = 0;
+let cloudScanState = null; // Guarda lotes pendientes en Vercel para "+25 Más" bajo demanda
 
 function stopBestSignalsScan() {
   bestScanRunId += 1;
@@ -170,7 +188,7 @@ function stopBestSignalsScan() {
   const progText = document.getElementById("scanProgressText");
   if (btn) {
     btn.disabled = false;
-    btn.textContent = "Escanear Todo";
+    btn.textContent = cloudMode ? "Escanear Top 25" : "Escanear Todo";
   }
   if (stopBtn) stopBtn.classList.add("hidden");
   if (progText) progText.textContent = "⏹️ Escaneo detenido por el usuario (mostrando señales encontradas hasta ahora).";
@@ -188,10 +206,104 @@ function sortBestList(arr) {
   });
 }
 
+async function runSingleBatchIntoState(job, state) {
+  const bResp = await fetch(
+    `/api/scan-batch?symbols=${encodeURIComponent(job.syms.join(","))}&timeframe=${job.tf}`
+  );
+  const bData = await bResp.json();
+  if (bResp.ok) {
+    state.blockedTotal += (bData.blocked_btc_count || 0) + (bData.blocked_squeeze_count || 0);
+    const incoming = [...(bData.elite || []), ...(bData.high_quality || [])];
+    incoming.forEach((sig) => {
+      const existing = state.signalsBySymbol.get(sig.symbol);
+      if (!existing) {
+        state.signalsBySymbol.set(sig.symbol, sig);
+      } else {
+        const mergedTfs = Array.from(
+          new Set([
+            ...(existing.confirmed_timeframes || [existing.timeframe]),
+            ...(sig.confirmed_timeframes || [sig.timeframe]),
+          ])
+        );
+        const best = (sig.score || 0) > (existing.score || 0) ? sig : existing;
+        best.confirmed_timeframes = mergedTfs;
+        state.signalsBySymbol.set(sig.symbol, best);
+      }
+    });
+  }
+  state.scannedItems += job.syms.length;
+}
+
+function renderBestStateUI(state, tfLabel, isFinished) {
+  const progText = document.getElementById("scanProgressText");
+  const progPct = document.getElementById("scanProgressPct");
+  const progBar = document.getElementById("scanProgressBar");
+  const moreBtn = document.getElementById("btnScanMoreCloud");
+  const pct = Math.min(100, Math.round((state.scannedItems / state.totalItems) * 100));
+  const allFound = Array.from(state.signalsBySymbol.values());
+  const eliteList = sortBestList(allFound.filter((s) => (s.score || 0) >= 85));
+  const highList = sortBestList(allFound.filter((s) => (s.score || 0) < 85));
+
+  const blkEl = document.getElementById("blockedSqueezeStat");
+  if (blkEl) blkEl.textContent = state.blockedTotal;
+  if (progPct) progPct.textContent = `${pct}%`;
+  if (progBar) progBar.style.width = `${pct}%`;
+
+  if (progText) {
+    if (cloudMode && isFinished) {
+      const remaining = state.jobs.length - state.nextJobIdx;
+      progText.textContent =
+        remaining > 0
+          ? `☁️ Modo Ahorro Vercel: ${state.scannedItems} monedas analizadas (${tfLabel}) · ⭐ ${eliteList.length} Élite · ✅ ${highList.length} Alta (pulsa "+25 Más" si quieres seguir o usa tu PC para barrer los 470+ sin límite)`
+          : `✅ Mercado completo analizado: ${state.allSymbolsCount} monedas · ⭐ ${eliteList.length} Élite · ✅ ${highList.length} Alta`;
+    } else if (!isFinished) {
+      progText.textContent = `📡 Escaneando TODO Binance Futuros (${tfLabel}): ${state.scannedItems} / ${state.totalItems} análisis · ⭐ ${eliteList.length} Élite · ✅ ${highList.length} Alta Calidad`;
+    } else {
+      progText.textContent = `✅ Escaneo completo terminado: ${state.allSymbolsCount} monedas activas analizadas · ⭐ ${eliteList.length} Élite · ✅ ${highList.length} Alta Calidad`;
+    }
+  }
+
+  if (moreBtn) {
+    const hasMoreInCloud = cloudMode && isFinished && state.nextJobIdx < state.jobs.length;
+    moreBtn.classList.toggle("hidden", !hasMoreInCloud);
+  }
+
+  renderTierGrid("eliteSignalsGrid", "eliteCountPill", eliteList, true, !isFinished);
+  renderTierGrid("highSignalsGrid", "highCountPill", highList, false, !isFinished);
+}
+
+async function scanNextCloudBatch() {
+  if (!cloudScanState || cloudScanState.nextJobIdx >= cloudScanState.jobs.length) return;
+  const runId = bestScanRunId;
+  const moreBtn = document.getElementById("btnScanMoreCloud");
+  const btn = document.getElementById("btnScanBest");
+  if (moreBtn) {
+    moreBtn.disabled = true;
+    moreBtn.textContent = "Cargando...";
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const job = cloudScanState.jobs[cloudScanState.nextJobIdx++];
+    await runSingleBatchIntoState(job, cloudScanState);
+    if (runId !== bestScanRunId) return;
+    renderBestStateUI(cloudScanState, job.tf, true);
+  } catch (_err) {
+    // silencioso
+  } finally {
+    if (moreBtn) {
+      moreBtn.disabled = false;
+      moreBtn.textContent = "+25 Más";
+    }
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function runBestSignals() {
   const runId = ++bestScanRunId;
+  cloudScanState = null;
   const btn = document.getElementById("btnScanBest");
   const stopBtn = document.getElementById("btnStopBestScan");
+  const moreBtn = document.getElementById("btnScanMoreCloud");
   const errEl = document.getElementById("bestError");
   const progBox = document.getElementById("fullScanProgress");
   const progText = document.getElementById("scanProgressText");
@@ -202,10 +314,15 @@ async function runBestSignals() {
 
   btn.disabled = true;
   btn.textContent = "Escaneando...";
-  stopBtn?.classList.remove("hidden");
+  moreBtn?.classList.add("hidden");
+  if (!cloudMode) stopBtn?.classList.remove("hidden");
   errEl.classList.add("hidden");
   progBox?.classList.remove("hidden");
-  if (progText) progText.textContent = "📡 Cargando lista completa de Binance Futuros USDT-M...";
+  if (progText) {
+    progText.textContent = cloudMode
+      ? "☁️ Modo Ahorro Vercel: buscando en los Top 25 pares prioritarios (1 sola llamada)..."
+      : "📡 Cargando lista completa de Binance Futuros USDT-M...";
+  }
   if (progPct) progPct.textContent = "0%";
   if (progBar) progBar.style.width = "3%";
 
@@ -240,72 +357,40 @@ async function runBestSignals() {
     if (tfChoice === "5m" || tfChoice === "15m" || tfChoice === "30m" || tfChoice === "1h") {
       pushAllForTf(tfChoice, allSymbols);
     } else if (tfChoice === "fast") {
-      // Priorizar 15m en todo el mercado + 5m en las top 140 más activas
       pushAllForTf("15m", allSymbols);
-      pushAllForTf("5m", allSymbols.slice(0, cloudMode ? 80 : 160));
+      pushAllForTf("5m", allSymbols.slice(0, cloudMode ? 60 : 160));
     } else if (tfChoice === "both") {
       pushAllForTf("15m", allSymbols);
       pushAllForTf("1h", allSymbols);
     }
 
-    const totalItems = jobs.reduce((acc, j) => acc + j.syms.length, 0) || 1;
-    let scannedItems = 0;
-    let blockedTotal = 0;
-    const signalsBySymbol = new Map();
+    const state = {
+      jobs,
+      nextJobIdx: 0,
+      allSymbolsCount: allSymbols.length,
+      totalItems: jobs.reduce((acc, j) => acc + j.syms.length, 0) || 1,
+      scannedItems: 0,
+      blockedTotal: 0,
+      signalsBySymbol: new Map(),
+    };
+    cloudScanState = state;
 
-    // Limpiar grids al iniciar nuevo escaneo
     renderTierGrid("eliteSignalsGrid", "eliteCountPill", [], true, true);
     renderTierGrid("highSignalsGrid", "highCountPill", [], false, true);
 
-    for (const job of jobs) {
+    // En Vercel (cloudMode) solo corre 1 lote automático para proteger la cuota gratuita; en PC corre TODOS
+    const maxAutoBatches = cloudMode ? 1 : jobs.length;
+    for (let b = 0; b < maxAutoBatches && state.nextJobIdx < jobs.length; b++) {
       if (runId !== bestScanRunId) return;
+      const job = jobs[state.nextJobIdx++];
       try {
-        const bResp = await fetch(
-          `/api/scan-batch?symbols=${encodeURIComponent(job.syms.join(","))}&timeframe=${job.tf}`
-        );
-        const bData = await bResp.json();
-        if (runId !== bestScanRunId) return;
-        if (bResp.ok) {
-          blockedTotal += (bData.blocked_btc_count || 0) + (bData.blocked_squeeze_count || 0);
-          const incoming = [...(bData.elite || []), ...(bData.high_quality || [])];
-          incoming.forEach((sig) => {
-            const existing = signalsBySymbol.get(sig.symbol);
-            if (!existing) {
-              signalsBySymbol.set(sig.symbol, sig);
-            } else {
-              // Combinar temporalidades confirmadas si coincide la dirección
-              const mergedTfs = Array.from(
-                new Set([...(existing.confirmed_timeframes || [existing.timeframe]), ...(sig.confirmed_timeframes || [sig.timeframe])])
-              );
-              const best = (sig.score || 0) > (existing.score || 0) ? sig : existing;
-              best.confirmed_timeframes = mergedTfs;
-              signalsBySymbol.set(sig.symbol, best);
-            }
-          });
-        }
+        await runSingleBatchIntoState(job, state);
       } catch (_batchErr) {
-        // Si un lote falla por red, continuamos con los demás lotes sin detener el escaneo total
+        state.scannedItems += job.syms.length;
       }
-
-      scannedItems += job.syms.length;
-      const pct = Math.min(100, Math.round((scannedItems / totalItems) * 100));
-      const allFound = Array.from(signalsBySymbol.values());
-      const eliteList = sortBestList(allFound.filter((s) => (s.score || 0) >= 85));
-      const highList = sortBestList(allFound.filter((s) => (s.score || 0) < 85));
-
-      const blkEl = document.getElementById("blockedSqueezeStat");
-      if (blkEl) blkEl.textContent = blockedTotal;
-      if (progPct) progPct.textContent = `${pct}%`;
-      if (progBar) progBar.style.width = `${pct}%`;
-      if (progText) {
-        progText.textContent =
-          pct < 100
-            ? `📡 Escaneando TODO Binance Futuros (${job.tf}): ${scannedItems} / ${totalItems} análisis · ⭐ ${eliteList.length} Élite · ✅ ${highList.length} Alta Calidad`
-            : `✅ Escaneo completo terminado: ${allSymbols.length} monedas activas analizadas · ⭐ ${eliteList.length} Élite · ✅ ${highList.length} Alta Calidad`;
-      }
-
-      renderTierGrid("eliteSignalsGrid", "eliteCountPill", eliteList, true, pct < 100);
-      renderTierGrid("highSignalsGrid", "highCountPill", highList, false, pct < 100);
+      if (runId !== bestScanRunId) return;
+      const isLastAuto = b === maxAutoBatches - 1 || state.nextJobIdx >= jobs.length;
+      renderBestStateUI(state, job.tf, isLastAuto);
     }
   } catch (err) {
     if (runId !== bestScanRunId) return;
@@ -314,7 +399,7 @@ async function runBestSignals() {
   } finally {
     if (runId === bestScanRunId) {
       btn.disabled = false;
-      btn.textContent = "Escanear Todo";
+      btn.textContent = cloudMode ? "Escanear Top 25" : "Escanear Todo";
       stopBtn?.classList.add("hidden");
     }
   }
@@ -1660,6 +1745,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("btnScanBest").addEventListener("click", runBestSignals);
+  document.getElementById("btnScanMoreCloud")?.addEventListener("click", scanNextCloudBatch);
   document.getElementById("btnStopBestScan")?.addEventListener("click", stopBestSignalsScan);
   document.getElementById("bestMode")?.addEventListener("change", runBestSignals);
   document.getElementById("bestTf")?.addEventListener("change", runBestSignals);
@@ -1719,9 +1805,12 @@ document.addEventListener("DOMContentLoaded", () => {
     .finally(() => {
       loadSymbolsAutocomplete();
       runBestSignals();
-      if (!cloudMode) runScan();
+      if (!cloudMode) {
+        runScan();
+        newsLoaded = true;
+        loadNews();
+      }
       loadJournal();
-      loadNews();
       setupAutoRefresh();
     });
 });

@@ -50,11 +50,27 @@ function setSourceBadge(mode) {
   if (mode === "futures") {
     badge.textContent = "Binance Futuros USDT-M";
     badge.className = "badge badge-long";
+  } else if (mode === "futures-global") {
+    badge.textContent = "Futuros Global (Respaldo)";
+    badge.className = "badge badge-long";
   } else {
     badge.textContent = "Binance Vision (Fallback)";
     badge.className = "badge badge-yellow";
   }
   document.getElementById("lastUpdate").textContent = new Date().toLocaleTimeString("es-ES");
+}
+
+async function loadSymbolsAutocomplete() {
+  try {
+    const resp = await fetch("/api/symbols");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const dl = document.getElementById("futuresSymbolsList");
+    if (!dl || !Array.isArray(data.symbols)) return;
+    dl.innerHTML = data.symbols.map((s) => `<option value="${s}"></option>`).join("");
+  } catch {
+    // silencioso
+  }
 }
 
 function setBtcRegimeBadge(btc) {
@@ -1578,6 +1594,7 @@ document.addEventListener("DOMContentLoaded", () => {
     })
     .catch(() => {})
     .finally(() => {
+      loadSymbolsAutocomplete();
       runBestSignals();
       if (!cloudMode) runScan();
       loadJournal();

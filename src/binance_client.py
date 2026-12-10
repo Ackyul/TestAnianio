@@ -21,6 +21,16 @@ FUTURES_BASE_URLS = [
     "https://fapi2.binance.com",
 ]
 SPOT_FALLBACK_URL = "https://data-api.binance.vision"
+MEXC_CONTRACT_URL = "https://contract.mexc.com"
+
+MEXC_INTERVAL_MAP = {
+    "5m": "Min5",
+    "15m": "Min15",
+    "30m": "Min30",
+    "1h": "Min60",
+    "4h": "Hour4",
+    "1d": "Day1",
+}
 
 # Lista verificada de pares reales de Binance Futuros USDT-M (cripto de alta liquidez)
 VERIFIED_FUTURES_PAIRS = [
@@ -137,10 +147,52 @@ class BinanceClient:
                 f"No se pudo conectar a Binance ({last_err} | fallback: {exc})"
             ) from exc
 
+    def _get_mexc_klines(self, symbol: str, interval: str, limit: int) -> List[Candle]:
+        """Respaldo global vía MEXC Futuros para monedas solo-Futuros (FIGHT, JCT, PIEVERSE, HYPE, etc.)."""
+        base = symbol.upper().replace("USDT", "")
+        mexc_iv = MEXC_INTERVAL_MAP.get(interval, "Min60")
+        iv_ms = INTERVAL_MS.get(interval, 60 * 60 * 1000)
+        resp = self.session.get(
+            f"{MEXC_CONTRACT_URL}/api/v1/contract/kline/{base}_USDT",
+            params={"interval": mexc_iv},
+            timeout=self.timeout,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"MEXC HTTP {resp.status_code}")
+        payload = resp.json().get("data") or {}
+        times = payload.get("time") or []
+        opens = payload.get("open") or []
+        highs = payload.get("high") or []
+        lows = payload.get("low") or []
+        closes = payload.get("close") or []
+        vols = payload.get("vol") or []
+        n = min(len(times), len(opens), len(highs), len(lows), len(closes), len(vols))
+        if n == 0:
+            raise RuntimeError(f"Símbolo {symbol} sin datos en MEXC Futuros")
+
+        candles: List[Candle] = []
+        start = max(0, n - limit)
+        for idx in range(start, n):
+            ot = int(times[idx]) * 1000
+            candles.append(
+                Candle(
+                    open_time=ot,
+                    open=float(opens[idx]),
+                    high=float(highs[idx]),
+                    low=float(lows[idx]),
+                    close=float(closes[idx]),
+                    volume=float(vols[idx]),
+                    close_time=ot + iv_ms - 1,
+                )
+            )
+        candles.sort(key=lambda c: c.open_time)
+        self.source_mode = "futures-global"
+        return candles
+
     def get_klines(
         self, symbol: str, interval: str = "15m", limit: int = 300, ttl: float = 20.0
     ) -> List[Candle]:
-        """Obtiene velas OHLCV (soporta más de 1000 velas paginando hacia atrás)."""
+        """Obtiene velas OHLCV (Binance Futuros -> Binance Spot -> MEXC Futuros global)."""
         symbol = symbol.upper().strip()
         cache_key = f"klines:{symbol}:{interval}:{limit}"
         cached = self._get_cached(cache_key, ttl)
@@ -151,27 +203,33 @@ class BinanceClient:
         remaining = limit
         end_time: Optional[int] = None
 
-        while remaining > 0:
-            batch = min(remaining, 1000)
-            params: dict = {"symbol": symbol, "interval": interval, "limit": batch}
-            if end_time is not None:
-                params["endTime"] = end_time
+        try:
+            while remaining > 0:
+                batch = min(remaining, 1000)
+                params: dict = {"symbol": symbol, "interval": interval, "limit": batch}
+                if end_time is not None:
+                    params["endTime"] = end_time
 
-            rows = self._request_json(
-                "/fapi/v1/klines", "/api/v3/klines", params=params
-            )
-            if not isinstance(rows, list) or not rows:
-                break
+                rows = self._request_json(
+                    "/fapi/v1/klines", "/api/v3/klines", params=params
+                )
+                if not isinstance(rows, list) or not rows:
+                    break
 
-            all_rows = rows + all_rows
-            remaining -= len(rows)
-            if len(rows) < batch:
-                break
-            end_time = int(rows[0][0]) - 1
+                all_rows = rows + all_rows
+                remaining -= len(rows)
+                if len(rows) < batch:
+                    break
+                end_time = int(rows[0][0]) - 1
+        except Exception:
+            # Si falló Binance (ej. moneda solo-Futuros desde Vercel EE.UU.), usar MEXC Futuros global
+            candles = self._get_mexc_klines(symbol, interval, limit)
+            self._set_cached(cache_key, candles)
+            return candles
 
         # Eliminar duplicados preservando orden cronológico
         seen = set()
-        candles: List[Candle] = []
+        candles = []
         for r in all_rows:
             ot = int(r[0])
             if ot in seen:

@@ -8,7 +8,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Signal Lab" />
   <title>Binance Futuros Signal Lab — Escáner & Backtester TP1-TP3</title>
-  <link rel="stylesheet" href="/static/styles.css?v=15" />
+  <link rel="stylesheet" href="/static/styles.css?v=16" />
 </head>
 <body>
   <header class="topbar">
@@ -230,7 +230,7 @@
       <div class="controls-card">
         <div class="control-group">
           <label for="chartSymbol">Par USDT</label>
-          <input id="chartSymbol" type="text" value="BTCUSDT" placeholder="Ej: BTCUSDT, SOLUSDT" />
+          <input id="chartSymbol" type="text" list="futuresSymbolsList" value="BTCUSDT" placeholder="Escribe ej: FIGHT, JCT, ETH..." autocomplete="off" />
         </div>
         <div class="control-group">
           <label for="chartTimeframe">Temporalidad</label>
@@ -315,7 +315,7 @@
       <div class="controls-card">
         <div class="control-group">
           <label for="btSymbol">Par USDT</label>
-          <input id="btSymbol" type="text" value="BTCUSDT" />
+          <input id="btSymbol" type="text" list="futuresSymbolsList" value="BTCUSDT" placeholder="Escribe ej: BTC, SOL, FIGHT..." autocomplete="off" />
         </div>
         <div class="control-group">
           <label for="btTimeframe">Temporalidad</label>
@@ -448,7 +448,7 @@
         <div class="modal-grid">
           <div class="control-group">
             <label for="mSymbol">Par USDT</label>
-            <input id="mSymbol" type="text" required placeholder="ETHUSDT" />
+            <input id="mSymbol" type="text" list="futuresSymbolsList" required placeholder="ETHUSDT" autocomplete="off" />
           </div>
           <div class="control-group">
             <label for="mDirection">Dirección</label>
@@ -512,6 +512,8 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=15"></script>
+  <datalist id="futuresSymbolsList"></datalist>
+
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

@@ -108,6 +108,13 @@ def get_news(limit: int = Query(default=12, ge=4, le=25)):
     return {"fear_and_greed": fng, "news": news}
 
 
+@app.get("/api/symbols")
+def get_all_symbols():
+    """Devuelve los 500+ pares reales de Binance Futuros USDT-M para autocompletado."""
+    syms = sorted(client.get_futures_symbols_set())
+    return {"count": len(syms), "symbols": syms}
+
+
 @app.get("/api/pairs")
 def get_pairs(limit: int = Query(default=20, ge=5, le=50)):
     try:

@@ -210,27 +210,28 @@ async function runSingleBatchIntoState(job, state) {
   const bResp = await fetch(
     `/api/scan-batch?symbols=${encodeURIComponent(job.syms.join(","))}&timeframe=${job.tf}`
   );
-  const bData = await bResp.json();
-  if (bResp.ok) {
-    state.blockedTotal += (bData.blocked_btc_count || 0) + (bData.blocked_squeeze_count || 0);
-    const incoming = [...(bData.elite || []), ...(bData.high_quality || [])];
-    incoming.forEach((sig) => {
-      const existing = state.signalsBySymbol.get(sig.symbol);
-      if (!existing) {
-        state.signalsBySymbol.set(sig.symbol, sig);
-      } else {
-        const mergedTfs = Array.from(
-          new Set([
-            ...(existing.confirmed_timeframes || [existing.timeframe]),
-            ...(sig.confirmed_timeframes || [sig.timeframe]),
-          ])
-        );
-        const best = (sig.score || 0) > (existing.score || 0) ? sig : existing;
-        best.confirmed_timeframes = mergedTfs;
-        state.signalsBySymbol.set(sig.symbol, best);
-      }
-    });
+  const bData = await bResp.json().catch(() => ({}));
+  if (!bResp.ok) {
+    throw new Error(bData.detail || `Error HTTP ${bResp.status} (si usas PC local, cierra y vuelve a abrir start.bat)`);
   }
+  state.blockedTotal += (bData.blocked_btc_count || 0) + (bData.blocked_squeeze_count || 0);
+  const incoming = [...(bData.elite || []), ...(bData.high_quality || [])];
+  incoming.forEach((sig) => {
+    const existing = state.signalsBySymbol.get(sig.symbol);
+    if (!existing) {
+      state.signalsBySymbol.set(sig.symbol, sig);
+    } else {
+      const mergedTfs = Array.from(
+        new Set([
+          ...(existing.confirmed_timeframes || [existing.timeframe]),
+          ...(sig.confirmed_timeframes || [sig.timeframe]),
+        ])
+      );
+      const best = (sig.score || 0) > (existing.score || 0) ? sig : existing;
+      best.confirmed_timeframes = mergedTfs;
+      state.signalsBySymbol.set(sig.symbol, best);
+    }
+  });
   state.scannedItems += job.syms.length;
 }
 
@@ -385,7 +386,8 @@ async function runBestSignals() {
       const job = jobs[state.nextJobIdx++];
       try {
         await runSingleBatchIntoState(job, state);
-      } catch (_batchErr) {
+      } catch (batchErr) {
+        if (b === 0) throw batchErr;
         state.scannedItems += job.syms.length;
       }
       if (runId !== bestScanRunId) return;

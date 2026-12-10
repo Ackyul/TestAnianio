@@ -8,7 +8,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Signal Lab" />
   <title>Binance Futuros Signal Lab — Escáner & Backtester TP1-TP3</title>
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
 </head>
 <body>
   <header class="topbar">
@@ -41,15 +41,20 @@
     <section id="tab-best" class="tab-panel active">
       <div class="elite-banner">
         <div>
-          <h2>⭐ Mejores Señales (Solo Futuros USDT-M)</h2>
+          <h2>⭐ Mejores Señales (Todos los Futuros USDT-M)</h2>
           <p class="muted" style="margin-top:4px;">
-            Niveles <strong>congelados</strong> (no cambian cada vela), solo monedas reales de Binance Futuros con rendimiento positivo, sin stablecoins y bloqueando automáticamente señales muertas o con riesgo de Squeeze.
+            Pre-escanea los <strong id="universeStat">513</strong> pares reales de Binance Futuros y analiza a fondo los de mayor volumen + altcoins explosivas del día (niveles congelados, sin stablecoins y con tiempos estimados).
           </p>
         </div>
         <div class="elite-banner-actions">
-          <div class="stat-chip"><span>TP1 / TP2 / TP3</span><strong class="text-green">1.0R · 2.0R · 3.2R</strong></div>
-          <div class="stat-chip"><span>Bloqueadas Squeeze</span><strong id="blockedSqueezeStat" class="text-yellow">0</strong></div>
-          <div class="stat-chip"><span>Score 90–100</span><strong class="text-yellow">PF 2.3+</strong></div>
+          <div class="control-group" style="min-width:190px;">
+            <select id="bestMode">
+              <option value="combined" selected>🌐 Combinado (Vol + Explosivas)</option>
+              <option value="movers">🔥 Solo Altcoins Explosivas</option>
+              <option value="volume">💎 Solo Top Volumen</option>
+            </select>
+          </div>
+          <div class="stat-chip"><span>Squeeze Bloq.</span><strong id="blockedSqueezeStat" class="text-yellow">0</strong></div>
           <button id="btnScanBest" class="btn btn-primary">Actualizar Señales</button>
         </div>
       </div>
@@ -98,11 +103,20 @@
         </div>
 
         <div class="control-group">
-          <label for="scanLimit">Top Pares</label>
+          <label for="scanMode">Filtro de Mercado (513 Futuros)</label>
+          <select id="scanMode">
+            <option value="combined" selected>🌐 Combinado (Vol + Explosivas)</option>
+            <option value="movers">🔥 Solo Altcoins Explosivas</option>
+            <option value="volume">💎 Solo Top Volumen</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="scanLimit">Cantidad a Analizar</label>
           <select id="scanLimit">
-            <option value="12">Top 12 volumen</option>
-            <option value="16" selected>Top 16 volumen</option>
-            <option value="24">Top 24 volumen</option>
+            <option value="16">16 pares</option>
+            <option value="24" selected>24 pares</option>
+            <option value="36">36 pares</option>
           </select>
         </div>
 
@@ -490,6 +504,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>

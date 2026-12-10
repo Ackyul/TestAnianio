@@ -6,11 +6,14 @@ Incluye caché en memoria y respaldo automático a Binance Vision si el endpoint
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 import requests
+
+from .futures_symbols import ALL_BINANCE_FUTURES_SYMBOLS
 
 FUTURES_BASE_URLS = [
     "https://fapi.binance.com",
@@ -212,14 +215,19 @@ class BinanceClient:
             except Exception:
                 pass
 
-        # En Vercel/EE.UU. donde fapi está bloqueado, usamos la lista verificada de Futuros USDT-M
-        fallback_set = set(VERIFIED_FUTURES_PAIRS)
+        # En Vercel/EE.UU. donde fapi está bloqueado, usamos el catálogo oficial completo (500+ pares Futuros USDT-M)
+        fallback_set = set(ALL_BINANCE_FUTURES_SYMBOLS)
         self._set_cached("futures_symbols_set", fallback_set)
         return fallback_set
 
-    def get_top_pairs(self, limit: int = 20) -> List[dict]:
-        """Devuelve los pares cripto USDT-M reales de Binance Futuros más líquidos por volumen 24h."""
-        cache_key = f"top_pairs:{limit}"
+    def get_top_pairs(self, limit: int = 20, mode: str = "combined") -> List[dict]:
+        """
+        Pre-escanea TODOS los pares reales de Binance Futuros USDT-M (500+) en 1 llamada y devuelve:
+        - 'volume': Top por liquidez 24h.
+        - 'movers': Altcoins explosivas del día (movimiento sano 3% a 40% y buen volumen).
+        - 'combined': Mitad Top Volumen + mitad Altcoins Explosivas (lo mejor de ambos mundos).
+        """
+        cache_key = f"top_pairs:{limit}:{mode}"
         cached = self._get_cached(cache_key, ttl=120.0)
         if cached is not None:
             return cached  # type: ignore[return-value]
@@ -244,8 +252,7 @@ class BinanceClient:
                 chg = float(item.get("priceChangePercent", 0.0))
             except (TypeError, ValueError):
                 continue
-            # Excluir pares sin volumen real o con precio pegado a 1.000 (stablecoins)
-            if qv < 20_000_000 or price <= 0:
+            if qv < 6_000_000 or price <= 0:
                 continue
             if 0.985 <= price <= 1.015 and abs(chg) < 0.4:
                 continue
@@ -258,8 +265,45 @@ class BinanceClient:
                 }
             )
 
-        usdt_pairs.sort(key=lambda x: x["volume_usdt"], reverse=True)
-        result = usdt_pairs[:limit]
+        by_vol = sorted(usdt_pairs, key=lambda x: x["volume_usdt"], reverse=True)
+
+        # Altcoins con impulso real hoy (3% a 40%, evitando monedas muertas y pumps extremos agotados)
+        movers_pool = [
+            x for x in usdt_pairs
+            if 2.8 <= abs(x["change_24h"]) <= 42.0 and x["volume_usdt"] >= 8_000_000
+        ]
+        by_movers = sorted(
+            movers_pool,
+            key=lambda x: abs(x["change_24h"]) * math.log10(max(x["volume_usdt"], 10.0)),
+            reverse=True,
+        )
+
+        if mode == "volume":
+            result = by_vol[:limit]
+        elif mode == "movers":
+            result = by_movers[:limit] if len(by_movers) >= limit else (by_movers + [x for x in by_vol if x not in by_movers])[:limit]
+        else:
+            # combined: 40% Top Volumen + 60% Altcoins Explosivas sin duplicados
+            vol_quota = max(4, int(limit * 0.4))
+            selected: List[dict] = []
+            seen: set[str] = set()
+            for item in by_vol[:vol_quota]:
+                selected.append(item)
+                seen.add(item["symbol"])
+            for item in by_movers:
+                if len(selected) >= limit:
+                    break
+                if item["symbol"] not in seen:
+                    selected.append(item)
+                    seen.add(item["symbol"])
+            for item in by_vol:
+                if len(selected) >= limit:
+                    break
+                if item["symbol"] not in seen:
+                    selected.append(item)
+                    seen.add(item["symbol"])
+            result = selected[:limit]
+
         self._set_cached(cache_key, result)
         return result
 

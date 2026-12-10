@@ -137,18 +137,21 @@ function copySignal(sig) {
 async function runBestSignals() {
   const btn = document.getElementById("btnScanBest");
   const errEl = document.getElementById("bestError");
+  const mode = document.getElementById("bestMode")?.value || "combined";
 
   btn.disabled = true;
   btn.textContent = "Buscando...";
   errEl.classList.add("hidden");
 
   try {
-    const resp = await fetch("/api/top-signals?limit=18");
+    const resp = await fetch(`/api/top-signals?limit=22&mode=${mode}`);
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || "Error buscando mejores señales");
 
     setSourceBadge(data.source_mode);
     setFngBadge(data.fear_and_greed);
+    const uniEl = document.getElementById("universeStat");
+    if (uniEl && data.universe_size) uniEl.textContent = data.universe_size;
     const blkEl = document.getElementById("blockedSqueezeStat");
     if (blkEl) blkEl.textContent = data.blocked_squeeze_count || 0;
     renderTierGrid("eliteSignalsGrid", "eliteCountPill", data.elite || [], true);
@@ -158,7 +161,7 @@ async function runBestSignals() {
     errEl.classList.remove("hidden");
   } finally {
     btn.disabled = false;
-    btn.textContent = "Actualizar Mejores";
+    btn.textContent = "Actualizar Señales";
   }
 }
 
@@ -267,6 +270,7 @@ async function runScan() {
   const tf = document.getElementById("scanTimeframe").value;
   const minScore = document.getElementById("scanMinScore").value;
   const limit = document.getElementById("scanLimit").value;
+  const mode = document.getElementById("scanMode")?.value || "combined";
   const btn = document.getElementById("btnScanNow");
   const errEl = document.getElementById("scannerError");
 
@@ -275,7 +279,7 @@ async function runScan() {
   errEl.classList.add("hidden");
 
   try {
-    const resp = await fetch(`/api/scan?timeframe=${tf}&min_score=${minScore}&limit=${limit}`);
+    const resp = await fetch(`/api/scan?timeframe=${tf}&min_score=${minScore}&limit=${limit}&mode=${mode}`);
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || "Error al escanear mercado");
 
@@ -1288,6 +1292,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("btnScanBest").addEventListener("click", runBestSignals);
+  document.getElementById("bestMode")?.addEventListener("change", runBestSignals);
   document.getElementById("btnScanNow").addEventListener("click", runScan);
   document.getElementById("autoRefreshToggle").addEventListener("change", setupAutoRefresh);
 

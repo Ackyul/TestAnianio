@@ -196,10 +196,11 @@ def _scan_one(
 def scan_market(
     timeframe: str = Query(default="15m", pattern="^(5m|15m|30m|1h|4h)$"),
     min_score: int = Query(default=70, ge=40, le=95),
-    limit: int = Query(default=16, ge=4, le=30),
+    limit: int = Query(default=20, ge=4, le=40),
+    mode: str = Query(default="combined", pattern="^(combined|movers|volume)$"),
 ):
     try:
-        top_pairs = client.get_top_pairs(limit=limit)
+        top_pairs = client.get_top_pairs(limit=limit, mode=mode)
         symbols = [p["symbol"] for p in top_pairs] or DEFAULT_PAIRS[:limit]
         ticker_map = {p["symbol"]: p for p in top_pairs}
     except Exception as exc:
@@ -235,16 +236,18 @@ def scan_market(
 
 
 @app.get("/api/top-signals")
-def get_top_signals(limit: int = Query(default=18, ge=6, le=28)):
+def get_top_signals(
+    limit: int = Query(default=22, ge=6, le=32),
+    mode: str = Query(default="combined", pattern="^(combined|movers|volume)$"),
+):
     """
-    Escanea automáticamente los pares cripto más líquidos en las temporalidades ganadoras
-    (30m, 1h y 4h) y filtra únicamente las señales de mayor calidad histórica:
-    - Élite: Score 85-100 (mayor Profit Factor y llegada a TP3)
-    - Alta Calidad: Score 75-84
+    Pre-escanea TODOS los pares reales de Binance Futuros USDT-M (500+) y analiza a fondo
+    las temporalidades ganadoras (30m, 1h y 4h) en los pares con mayor oportunidad del día.
     """
-    effective_limit = min(limit, 12) if IS_VERCEL else limit
+    effective_limit = min(limit, 16) if IS_VERCEL else limit
+    universe_size = len(client.get_futures_symbols_set())
     try:
-        top_pairs = client.get_top_pairs(limit=effective_limit)
+        top_pairs = client.get_top_pairs(limit=effective_limit, mode=mode)
         symbols = [p["symbol"] for p in top_pairs] or DEFAULT_PAIRS[:effective_limit]
         ticker_map = {p["symbol"]: p for p in top_pairs}
     except Exception as exc:
@@ -346,6 +349,8 @@ def get_top_signals(limit: int = Query(default=18, ge=6, le=28)):
     return {
         "source_mode": client.source_mode,
         "fear_and_greed": fng,
+        "mode": mode,
+        "universe_size": universe_size,
         "scanned_pairs": len(symbols),
         "timeframes_scanned": list(target_tfs),
         "blocked_squeeze_count": blocked_squeeze,

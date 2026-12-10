@@ -247,9 +247,26 @@ def scan_market(
         key=lambda x: (1 if x["direction"] != "NEUTRAL" else 0, x["score"]),
         reverse=True,
     )
-    active_signals = [r for r in results if r["direction"] != "NEUTRAL"]
+    # Filtrar Señales Activas con estándar estricto (solo EN_ZONA, PF >= 1.30, Prob TP1 >= 50% y alineadas con BTC)
+    btc_regime = _get_cached_btc_regime()
+    allowed_alt_dir = btc_regime.get("allowed_alt_dir", "BOTH")
+    active_signals = []
+    for r in results:
+        if r["direction"] == "NEUTRAL":
+            continue
+        if r.get("signal_status") != "EN_ZONA":
+            continue
+        if r["symbol"] != "BTCUSDT" and allowed_alt_dir in ("LONG", "SHORT") and r["direction"] != allowed_alt_dir:
+            continue
+        probs = r.get("probabilities") or {}
+        if probs.get("sample_trades", 0) >= 3:
+            if probs.get("profit_factor", 0.0) < 1.30 or probs.get("tp1_pct", 0) < 50:
+                continue
+        active_signals.append(r)
+
     return {
         "source_mode": client.source_mode,
+        "btc_regime": btc_regime,
         "timeframe": timeframe,
         "htf_timeframe": HTF_MAP.get(timeframe, "1h"),
         "min_score": min_score,
@@ -308,9 +325,10 @@ def get_top_signals(
                 ):
                     continue
             else:
-                # Filtro de calidad por moneda para 30m/1h/4h
-                if probs.get("sample_trades", 0) >= 4 and probs.get("profit_factor", 1.5) < 1.0:
-                    continue
+                # Filtro estricto de calidad para 30m/1h/4h: PF >= 1.35 y Prob. TP1 >= 50%
+                if probs.get("sample_trades", 0) >= 3:
+                    if probs.get("profit_factor", 0.0) < 1.35 or probs.get("tp1_pct", 0) < 50:
+                        continue
             if res["score"] >= 75:
                 raw_hits.append(res)
 

@@ -310,7 +310,7 @@ class BinanceClient:
                 chg = float(item.get("priceChangePercent", 0.0))
             except (TypeError, ValueError):
                 continue
-            if qv < 6_000_000 or price <= 0:
+            if qv < 1_000_000 or price <= 0:
                 continue
             if 0.985 <= price <= 1.015 and abs(chg) < 0.4:
                 continue
@@ -325,10 +325,10 @@ class BinanceClient:
 
         by_vol = sorted(usdt_pairs, key=lambda x: x["volume_usdt"], reverse=True)
 
-        # Altcoins con impulso real hoy (3% a 40%, evitando monedas muertas y pumps extremos agotados)
+        # Altcoins con impulso real hoy (3% a 45%, desde $1M de volumen 24h como PARTI, ALLO, etc.)
         movers_pool = [
             x for x in usdt_pairs
-            if 2.8 <= abs(x["change_24h"]) <= 42.0 and x["volume_usdt"] >= 8_000_000
+            if 3.0 <= abs(x["change_24h"]) <= 45.0 and x["volume_usdt"] >= 1_000_000
         ]
         by_movers = sorted(
             movers_pool,

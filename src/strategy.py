@@ -11,7 +11,7 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from .binance_client import Candle
-from .indicators import compute_all_indicators, detect_rsi_divergence
+from .indicators import compute_all_indicators, detect_rsi_divergence, detect_sr_zones
 
 HTF_MAP = {
     "5m": "30m",
@@ -346,6 +346,9 @@ def evaluate_bar(
     rsi_div = detect_rsi_divergence(
         ltf_ind["low"], ltf_ind["high"], ltf_ind["rsi"], i, lookback=24
     )
+    sr = detect_sr_zones(ltf_ind["high"], ltf_ind["low"], c, i, lookback=70, pivot=3)
+    near_resistance = any(0 <= (r - c) <= atr_v * 0.70 for r in sr["resistances"])
+    near_support = any(0 <= (c - s) <= atr_v * 0.70 for s in sr["supports"])
 
     metrics = {
         "rsi": round(rsi_v, 1),
@@ -358,9 +361,19 @@ def evaluate_bar(
         "rsi_divergence": rsi_div,
     }
 
-    # Determinar dirección ganadora (exigiendo HTF alineada, sin sobreextensión y sin divergencia RSI en contra)
-    can_long = (htf_trend == "BULLISH") and (not long_overextended) and (rsi_div != "BEARISH")
-    can_short = (htf_trend == "BEARISH") and (not short_overextended) and (rsi_div != "BULLISH")
+    # Determinar dirección ganadora (HTF alineada + sin sobreextensión + sin divergencia + sin chocar contra piso/techo)
+    can_long = (
+        (htf_trend == "BULLISH")
+        and (not long_overextended)
+        and (rsi_div != "BEARISH")
+        and (not near_resistance)
+    )
+    can_short = (
+        (htf_trend == "BEARISH")
+        and (not short_overextended)
+        and (rsi_div != "BULLISH")
+        and (not near_support)
+    )
 
     if can_long and long_score >= short_score and long_score >= min_score:
         direction = "LONG"
@@ -375,6 +388,10 @@ def evaluate_bar(
         best_reasons = list(long_reasons if long_score >= short_score else short_reasons)
         if htf_trend == "NEUTRAL" and best_score >= min_score:
             best_reasons.append(f"Filtrado: tendencia {htf_timeframe} lateral (NEUTRAL)")
+        elif long_score >= min_score and near_resistance:
+            best_reasons.append("Filtrado: chocando justo contra un techo/resistencia anterior")
+        elif short_score >= min_score and near_support:
+            best_reasons.append("Filtrado: chocando justo contra un piso/soporte anterior")
         elif long_score >= min_score and rsi_div == "BEARISH":
             best_reasons.append("Filtrado: divergencia bajista de RSI (riesgo de techo)")
         elif short_score >= min_score and rsi_div == "BULLISH":

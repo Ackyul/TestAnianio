@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from .backtester import run_backtest
 from .binance_client import DEFAULT_PAIRS, BinanceClient
-from .indicators import compute_all_indicators
+from .indicators import compute_all_indicators, detect_sr_zones
 from .journal import add_trade, delete_trade, load_trades, update_trade
 from .market_intel import MarketIntelClient
 from .strategy import HTF_MAP, analyze_live_symbol, get_btc_market_regime
@@ -424,6 +424,9 @@ def get_symbol_detail(
     sym_intel = intel_client.get_symbol_intel(sym)
     funding = sym_intel.get("funding_rate_pct")
     fng = intel_client.get_fear_and_greed()
+    sr_zones = detect_sr_zones(
+        ind["high"], ind["low"], ltf_candles[-1].close, len(ltf_candles) - 1, lookback=110, pivot=3
+    )
 
     # Enviar las últimas 120 velas + EMA21/EMA50/VWAP para el gráfico
     tail = 120
@@ -444,6 +447,7 @@ def get_symbol_detail(
         "funding_rate_pct": funding,
         "intel": sym_intel,
         "fear_and_greed": fng,
+        "sr_zones": sr_zones,
         "signal": sig.to_dict(),
         "candles": chart_candles,
     }

@@ -870,7 +870,7 @@ async function loadSymbolDetail() {
 
     renderDetailSignalCard(data.signal);
     updateRiskCalculator();
-    drawCandleChart(data.candles, data.signal);
+    drawCandleChart(data.candles, data.signal, data.sr_zones);
   } catch (err) {
     errEl.textContent = `Error: ${err.message}`;
     errEl.classList.remove("hidden");
@@ -949,7 +949,7 @@ function updateRiskCalculator() {
   }
 }
 
-function drawCandleChart(candles, signal) {
+function drawCandleChart(candles, signal, srZones = null) {
   const canvas = document.getElementById("candleCanvas");
   const ctx = canvas.getContext("2d");
   const W = canvas.width;
@@ -1028,6 +1028,42 @@ function drawCandleChart(candles, signal) {
 
     ctx.fillStyle = "rgba(246, 70, 93, 0.10)";
     ctx.fillRect(futureStartX, Math.min(yEnt, ySl), futureW, Math.abs(ySl - yEnt));
+  }
+
+  // Dibujar Techos (Resistencias) y Pisos (Soportes) automáticos de puntos altos/bajos anteriores
+  if (srZones) {
+    (srZones.resistances || []).forEach((rVal) => {
+      if (rVal < minP || rVal > maxP) return;
+      const y = yOf(rVal);
+      ctx.save();
+      ctx.strokeStyle = "rgba(246, 70, 93, 0.45)";
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(W - padR, y);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = "rgba(246, 70, 93, 0.85)";
+      ctx.font = "bold 9px sans-serif";
+      ctx.fillText(`TECHO ${rVal.toPrecision(5)}`, padL + 6, y - 4);
+    });
+    (srZones.supports || []).forEach((sVal) => {
+      if (sVal < minP || sVal > maxP) return;
+      const y = yOf(sVal);
+      ctx.save();
+      ctx.strokeStyle = "rgba(14, 203, 129, 0.45)";
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(W - padR, y);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = "rgba(14, 203, 129, 0.85)";
+      ctx.font = "bold 9px sans-serif";
+      ctx.fillText(`PISO ${sVal.toPrecision(5)}`, padL + 6, y + 11);
+    });
   }
 
   // Velas

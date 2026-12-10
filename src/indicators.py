@@ -294,3 +294,54 @@ def detect_rsi_divergence(
             return "BEARISH"
 
     return "NONE"
+
+
+def detect_sr_zones(
+    highs: np.ndarray,
+    lows: np.ndarray,
+    price: float,
+    i: int,
+    lookback: int = 80,
+    pivot: int = 3,
+) -> Dict[str, List[float]]:
+    """
+    Detecta los Techos (resistencias / puntos altos anteriores) y Pisos (soportes / puntos bajos anteriores)
+    agrupando pivotes cercanos (tolerancia 0.7%) para obtener niveles limpios sin ruido.
+    """
+    if i < pivot * 2 + 5:
+        return {"resistances": [], "supports": []}
+
+    start = max(pivot, i - lookback)
+    end = i - pivot
+    raw_res: List[float] = []
+    raw_sup: List[float] = []
+
+    for k in range(start, end):
+        h_win = highs[k - pivot : k + pivot + 1]
+        l_win = lows[k - pivot : k + pivot + 1]
+        if highs[k] == np.max(h_win):
+            raw_res.append(float(highs[k]))
+        if lows[k] == np.min(l_win):
+            raw_sup.append(float(lows[k]))
+
+    def _cluster(levels: List[float], tol_pct: float = 0.007) -> List[float]:
+        if not levels:
+            return []
+        levels_sorted = sorted(levels)
+        clusters: List[List[float]] = [[levels_sorted[0]]]
+        for lv in levels_sorted[1:]:
+            if abs(lv - clusters[-1][-1]) / max(clusters[-1][-1], 1e-9) <= tol_pct:
+                clusters[-1].append(lv)
+            else:
+                clusters.append([lv])
+        # Ordenar por cantidad de toques (más fuerte primero) y promediar cada zona
+        clusters.sort(key=len, reverse=True)
+        return [sum(cl) / len(cl) for cl in clusters]
+
+    all_res = _cluster(raw_res)
+    all_sup = _cluster(raw_sup)
+
+    # Resistencias arriba del precio actual (máx 3 más cercanas) y Soportes abajo (máx 3 más cercanos)
+    res_above = sorted([r for r in all_res if r >= price * 0.998], key=lambda x: x - price)[:3]
+    sup_below = sorted([s for s in all_sup if s <= price * 1.002], key=lambda x: price - x)[:3]
+    return {"resistances": res_above, "supports": sup_below}

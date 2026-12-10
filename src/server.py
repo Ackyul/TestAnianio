@@ -20,7 +20,7 @@ from .binance_client import DEFAULT_PAIRS, BinanceClient
 from .indicators import compute_all_indicators
 from .journal import add_trade, delete_trade, load_trades, update_trade
 from .market_intel import MarketIntelClient
-from .strategy import HTF_MAP, analyze_live_symbol
+from .strategy import HTF_MAP, analyze_live_symbol, get_btc_market_regime
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
@@ -74,6 +74,15 @@ def serve_index():
     return FileResponse(str(STATIC_DIR / "index.html"))
 
 
+def _get_cached_btc_regime() -> dict:
+    try:
+        b1h = client.get_klines("BTCUSDT", interval="1h", limit=120, ttl=60.0)
+        b4h = client.get_klines("BTCUSDT", interval="4h", limit=120, ttl=120.0)
+        return get_btc_market_regime(b1h, b4h)
+    except Exception:
+        return {"regime": "MIXED", "label_es": "Transición", "btc_price": 0.0, "allowed_alt_dir": "BOTH"}
+
+
 @app.get("/api/health")
 def health():
     return {
@@ -81,6 +90,7 @@ def health():
         "source_mode": client.source_mode,
         "cloud_mode": IS_VERCEL,
         "fear_and_greed": intel_client.get_fear_and_greed(),
+        "btc_regime": _get_cached_btc_regime(),
     }
 
 
@@ -310,9 +320,12 @@ def get_top_signals(
         best["confirmed_timeframes"] = same_dir_tfs
         candidates.append(best)
 
-    # Enriquecer con Ballenas/Funding y BLOQUEAR señales en riesgo real de Squeeze (sin contradicciones)
+    # Enriquecer con Ballenas/Funding + Filtro Director de Bitcoin (evita altcoins contra BTC)
     fng = intel_client.get_fear_and_greed()
+    btc_regime = _get_cached_btc_regime()
+    allowed_alt_dir = btc_regime.get("allowed_alt_dir", "BOTH")
     blocked_squeeze = 0
+    blocked_btc = 0
     elite: List[dict] = []
     high_quality: List[dict] = []
 
@@ -330,7 +343,13 @@ def get_top_signals(
                     intel = None
                 item["intel"] = intel
 
-                # Bloquear automáticamente señales que chocan contra un Squeeze confirmado
+                # 1. Filtro Director de Bitcoin: no abrir altcoins contra tendencia clara de BTC
+                if item["symbol"] != "BTCUSDT" and allowed_alt_dir in ("LONG", "SHORT"):
+                    if item["direction"] != allowed_alt_dir:
+                        blocked_btc += 1
+                        continue
+
+                # 2. Bloquear automáticamente señales que chocan contra un Squeeze confirmado
                 if intel:
                     sq = intel.get("squeeze_alert")
                     if sq == "SHORT_SQUEEZE_RISK" and item["direction"] == "SHORT":
@@ -366,11 +385,13 @@ def get_top_signals(
     return {
         "source_mode": client.source_mode,
         "fear_and_greed": fng,
+        "btc_regime": btc_regime,
         "mode": mode,
         "universe_size": universe_size,
         "scanned_pairs": len(symbols),
         "timeframes_scanned": list(target_tfs),
         "blocked_squeeze_count": blocked_squeeze,
+        "blocked_btc_count": blocked_btc,
         "elite_count": len(elite),
         "high_quality_count": len(high_quality),
         "elite": elite,

@@ -97,6 +97,57 @@ class SignalResult:
         }
 
 
+def get_btc_market_regime(
+    btc_1h_candles: List[Candle], btc_4h_candles: List[Candle]
+) -> Dict[str, object]:
+    """
+    Determina el régimen director de Bitcoin (1h + 4h) para filtrar altcoins:
+    - 'BULLISH': 1h y 4h alcistas -> priorizar solo LONGs en altcoins.
+    - 'BEARISH': 1h y 4h bajistas -> priorizar solo SHORTs en altcoins.
+    - 'MIXED': 1h y 4h en desacuerdo (transición/rebote) -> cautela.
+    """
+    if len(btc_1h_candles) < 60 or len(btc_4h_candles) < 60:
+        return {"regime": "MIXED", "label_es": "Transición", "btc_price": 0.0, "allowed_alt_dir": "BOTH"}
+
+    ind_1h = compute_all_indicators(btc_1h_candles)
+    ind_4h = compute_all_indicators(btc_4h_candles)
+    i1 = len(btc_1h_candles) - 2
+    i4 = len(btc_4h_candles) - 2
+
+    c1, e21_1, e50_1 = float(ind_1h["close"][i1]), float(ind_1h["ema21"][i1]), float(ind_1h["ema50"][i1])
+    c4, e21_4, e50_4 = float(ind_4h["close"][i4]), float(ind_4h["ema21"][i4]), float(ind_4h["ema50"][i4])
+    live_price = float(btc_1h_candles[-1].close)
+
+    if any(np.isnan(x) for x in (e21_1, e50_1, e21_4, e50_4)):
+        return {"regime": "MIXED", "label_es": "Transición", "btc_price": fmt_price(live_price), "allowed_alt_dir": "BOTH"}
+
+    bull_1h = c1 > e50_1 and c1 > e21_1
+    bear_1h = c1 < e50_1 and c1 < e21_1
+    bull_4h = c4 > e50_4 and e21_4 >= e50_4
+    bear_4h = c4 < e50_4 and e21_4 <= e50_4
+
+    if bull_1h and bull_4h:
+        return {
+            "regime": "BULLISH",
+            "label_es": "ALCISTA (Solo LONGs)",
+            "btc_price": fmt_price(live_price),
+            "allowed_alt_dir": "LONG",
+        }
+    if bear_1h and bear_4h:
+        return {
+            "regime": "BEARISH",
+            "label_es": "BAJISTA (Solo SHORTs)",
+            "btc_price": fmt_price(live_price),
+            "allowed_alt_dir": "SHORT",
+        }
+    return {
+        "regime": "MIXED",
+        "label_es": "MIXTO (Cautela)",
+        "btc_price": fmt_price(live_price),
+        "allowed_alt_dir": "BOTH",
+    }
+
+
 def get_htf_bias(htf_ind: Dict[str, np.ndarray], idx: int) -> tuple[str, bool]:
     """Determina la tendencia macro en el índice cerrado más reciente de HTF."""
     if idx < 50:

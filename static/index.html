@@ -8,7 +8,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Signal Lab" />
   <title>Binance Futuros Signal Lab — Escáner & Backtester TP1-TP3</title>
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=13" />
 </head>
 <body>
   <header class="topbar">
@@ -30,6 +30,7 @@
     </nav>
 
     <div class="status-box">
+      <span id="btcRegimeBadge" class="badge badge-neutral" title="Filtro Director de Bitcoin (1h + 4h)">₿ BTC: --</span>
       <span id="fngBadge" class="badge badge-neutral" title="Crypto Fear & Greed Index (Alternative.me)">Miedo/Codicia: --</span>
       <span id="sourceBadge" class="badge badge-neutral">Conectando...</span>
       <span id="lastUpdate" class="muted">--:--:--</span>
@@ -54,7 +55,7 @@
               <option value="volume">💎 Solo Top Volumen</option>
             </select>
           </div>
-          <div class="stat-chip"><span>Squeeze Bloq.</span><strong id="blockedSqueezeStat" class="text-yellow">0</strong></div>
+          <div class="stat-chip"><span>Trampas Bloq.</span><strong id="blockedSqueezeStat" class="text-yellow">0</strong></div>
           <button id="btnScanBest" class="btn btn-primary">Actualizar Señales</button>
         </div>
       </div>
@@ -505,6 +506,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

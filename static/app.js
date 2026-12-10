@@ -56,6 +56,16 @@ function setSourceBadge(mode) {
   document.getElementById("lastUpdate").textContent = new Date().toLocaleTimeString("es-ES");
 }
 
+function setBtcRegimeBadge(btc) {
+  if (!btc || !btc.regime) return;
+  const el = document.getElementById("btcRegimeBadge");
+  if (!el) return;
+  el.textContent = `₿ BTC: ${btc.label_es}`;
+  if (btc.regime === "BULLISH") el.className = "badge badge-long";
+  else if (btc.regime === "BEARISH") el.className = "badge badge-short";
+  else el.className = "badge badge-yellow";
+}
+
 function setFngBadge(fng) {
   if (!fng || fng.value === null || fng.value === undefined) return;
   latestFng = fng;
@@ -150,10 +160,11 @@ async function runBestSignals() {
 
     setSourceBadge(data.source_mode);
     setFngBadge(data.fear_and_greed);
+    setBtcRegimeBadge(data.btc_regime);
     const uniEl = document.getElementById("universeStat");
     if (uniEl && data.universe_size) uniEl.textContent = data.universe_size;
     const blkEl = document.getElementById("blockedSqueezeStat");
-    if (blkEl) blkEl.textContent = data.blocked_squeeze_count || 0;
+    if (blkEl) blkEl.textContent = (data.blocked_squeeze_count || 0) + (data.blocked_btc_count || 0);
     renderTierGrid("eliteSignalsGrid", "eliteCountPill", data.elite || [], true);
     renderTierGrid("highSignalsGrid", "highCountPill", data.high_quality || [], false);
   } catch (err) {
@@ -1432,6 +1443,7 @@ document.addEventListener("DOMContentLoaded", () => {
     .then((h) => {
       cloudMode = Boolean(h.cloud_mode);
       setFngBadge(h.fear_and_greed);
+      setBtcRegimeBadge(h.btc_regime);
       if (cloudMode) {
         document.getElementById("autoRefreshToggle").checked = false;
       }

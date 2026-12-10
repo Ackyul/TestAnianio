@@ -889,7 +889,7 @@ async function loadSymbolDetail() {
 
     renderDetailSignalCard(data.signal);
     updateRiskCalculator();
-    drawCandleChart(data.candles, data.signal, data.sr_zones, data.pro_smc);
+    drawCandleChart(data.candles, data.signal, data.sr_zones, data.pro_smc, data.forecast);
   } catch (err) {
     errEl.textContent = `Error: ${err.message}`;
     errEl.classList.remove("hidden");
@@ -988,7 +988,7 @@ function updateRiskCalculator() {
   }
 }
 
-function drawCandleChart(candles, signal, srZones = null, proSmc = null) {
+function drawCandleChart(candles, signal, srZones = null, proSmc = null, forecast = null) {
   const canvas = document.getElementById("candleCanvas");
   const ctx = canvas.getContext("2d");
   const W = canvas.width;
@@ -1019,6 +1019,10 @@ function drawCandleChart(candles, signal, srZones = null, proSmc = null) {
       if (lvl < minP) minP = lvl;
       if (lvl > maxP) maxP = lvl;
     });
+  }
+  if (forecast && forecast.p25_path && forecast.p75_path) {
+    forecast.p25_path.forEach((v) => { if (v < minP) minP = v; });
+    forecast.p75_path.forEach((v) => { if (v > maxP) maxP = v; });
   }
 
   const range = maxP - minP || 1;
@@ -1239,76 +1243,61 @@ function drawCandleChart(candles, signal, srZones = null, proSmc = null) {
       ctx.font = "bold 10px ui-monospace, monospace";
       ctx.fillText(`${lvl.label} ${lvl.price}`, W - padR + 5, y + 3);
     });
+  }
 
-    // Trayectoria proyectada realista (retesteo -> TP1 -> breve retroceso -> TP2 -> TP3)
-    const isLong = signal.direction === "LONG";
-    const rDist = Math.abs(signal.price - signal.stop_loss);
-    const retestP = isLong ? signal.price - rDist * 0.22 : signal.price + rDist * 0.22;
-    const pullAfterTp1 = isLong ? signal.tp1 - rDist * 0.35 : signal.tp1 + rDist * 0.35;
-    const pullAfterTp2 = isLong ? signal.tp2 - rDist * 0.35 : signal.tp2 + rDist * 0.35;
+  // Dibujar CURVA ESTADÍSTICA REAL (+12 velas desde 15 patrones históricos similares + cono p25-p75)
+  if (forecast && forecast.mean_path && forecast.mean_path.length) {
+    const hLen = forecast.mean_path.length;
+    const fx = (k) => futureStartX + ((k + 1) / hLen) * (futureW * 0.94);
 
-    const pathPts = [
-      { x: lastX, y: lastY, tag: null },
-      { x: futureStartX + futureW * 0.14, y: yOf(retestP), tag: null },
-      { x: futureStartX + futureW * 0.36, y: yOf(signal.tp1), tag: "TP1" },
-      { x: futureStartX + futureW * 0.48, y: yOf(pullAfterTp1), tag: null },
-      { x: futureStartX + futureW * 0.68, y: yOf(signal.tp2), tag: "TP2" },
-      { x: futureStartX + futureW * 0.78, y: yOf(pullAfterTp2), tag: null },
-      { x: futureStartX + futureW * 0.94, y: yOf(signal.tp3), tag: "TP3" },
-    ];
+    // Cono de confianza (percentil 25 a 75)
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(lastX, lastY);
+    for (let k = 0; k < hLen; k++) {
+      ctx.lineTo(fx(k), yOf(forecast.p75_path[k]));
+    }
+    for (let k = hLen - 1; k >= 0; k--) {
+      ctx.lineTo(fx(k), yOf(forecast.p25_path[k]));
+    }
+    ctx.closePath();
+    ctx.fillStyle = "rgba(34, 211, 238, 0.14)";
+    ctx.fill();
+    ctx.restore();
 
+    // Línea central real proyectada (vela a vela)
+    const dirColor = forecast.direction === "UP" ? "#0ecb81" : "#f6465d";
     ctx.save();
     ctx.strokeStyle = "#22d3ee";
     ctx.lineWidth = 2.4;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    pathPts.forEach((pt, idx) => {
-      if (idx === 0) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
-    });
-    ctx.stroke();
-    ctx.restore();
-
-    // Puntos clave sobre la trayectoria proyectada
-    pathPts.forEach((pt) => {
-      if (!pt.tag) return;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
-      ctx.fillStyle = pt.tag === "TP3" ? "#fcd535" : "#22d3ee";
-      ctx.fill();
-      ctx.fillStyle = "#e2e8f0";
-      ctx.font = "bold 10px sans-serif";
-      ctx.fillText(pt.tag, pt.x - 10, pt.y + (isLong ? -9 : 14));
-    });
-
-    // Etiqueta superior de la zona de proyección
-    ctx.fillStyle = "#22d3ee";
-    ctx.font = "bold 10px sans-serif";
-    ctx.fillText("PROYECCIÓN ESPERADA", futureStartX + 8, padT + 12);
-  } else {
-    // En NEUTRAL: proyectar dirección estimada suave según pendiente de EMA21 y tendencia HTF
-    const recent = candles.slice(-12);
-    const eFirst = recent[0]?.ema21 ?? lastCandle.close;
-    const eLast = lastCandle.ema21 ?? lastCandle.close;
-    const slope = (eLast - eFirst) / Math.max(1, recent.length);
-    const targetP = lastCandle.close + slope * 14;
-    const clampedTarget = Math.max(minP + range * 0.08, Math.min(maxP - range * 0.08, targetP));
-    const endX = futureStartX + futureW * 0.85;
-    const endY = yOf(clampedTarget);
-
-    ctx.save();
-    ctx.strokeStyle = "rgba(34, 211, 238, 0.7)";
-    ctx.lineWidth = 2;
-    ctx.setLineDash([5, 5]);
     ctx.beginPath();
     ctx.moveTo(lastX, lastY);
-    ctx.lineTo(endX, endY);
+    for (let k = 0; k < hLen; k++) {
+      ctx.lineTo(fx(k), yOf(forecast.mean_path[k]));
+    }
     ctx.stroke();
     ctx.restore();
 
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "10px sans-serif";
-    ctx.fillText("TENDENCIA EST.", futureStartX + 8, padT + 12);
+    // Punto final con precio estimado real
+    const endX = fx(hLen - 1);
+    const endP = forecast.mean_path[hLen - 1];
+    const endY = yOf(endP);
+    ctx.beginPath();
+    ctx.arc(endX, endY, 4, 0, Math.PI * 2);
+    ctx.fillStyle = dirColor;
+    ctx.fill();
+
+    const dirTxt = forecast.direction === "UP" ? "ALCISTA" : "BAJISTA";
+    ctx.fillStyle = "#22d3ee";
+    ctx.font = "bold 9.5px sans-serif";
+    ctx.fillText(`CURVA REAL (+${hLen}v)`, futureStartX + 6, padT + 12);
+    ctx.fillStyle = dirColor;
+    ctx.font = "bold 9.5px sans-serif";
+    ctx.fillText(
+      `${forecast.consensus_pct}% ${dirTxt} (${forecast.expected_move_pct >= 0 ? "+" : ""}${forecast.expected_move_pct}%)`,
+      futureStartX + 6,
+      padT + 25
+    );
   }
 }
 
@@ -1563,7 +1552,8 @@ document.addEventListener("DOMContentLoaded", () => {
           currentChartData.candles,
           currentChartData.signal,
           currentChartData.sr_zones,
-          currentChartData.pro_smc
+          currentChartData.pro_smc,
+          currentChartData.forecast
         );
       }
     });

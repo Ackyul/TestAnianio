@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from .backtester import run_backtest
 from .binance_client import DEFAULT_PAIRS, BinanceClient
+from .forecaster import forecast_live_candles
 from .indicators import compute_all_indicators, detect_pro_smc, detect_sr_zones
 from .journal import add_trade, delete_trade, load_trades, update_trade
 from .market_intel import MarketIntelClient
@@ -524,6 +525,7 @@ def get_symbol_detail(
     pro_smc = detect_pro_smc(
         ind["open"], ind["high"], ind["low"], ind["close"], ind["atr"], tail=120
     )
+    forecast = forecast_live_candles(ltf_candles, window=20, horizon=12, top_k=15)
 
     # Enviar las últimas 120 velas + EMA21/EMA50/VWAP para el gráfico
     tail = 120
@@ -546,6 +548,7 @@ def get_symbol_detail(
         "fear_and_greed": fng,
         "sr_zones": sr_zones,
         "pro_smc": pro_smc,
+        "forecast": forecast,
         "signal": sig_dict,
         "candles": chart_candles,
     }

@@ -156,10 +156,33 @@ def _scan_one(
                 # Base estadística validada en los 8 pares principales si hay pocas ops en este par
                 p_tp1, p_tp2, p_tp3, pf = (61.0, 47.0, 27.0, 2.2) if sig.score >= 90 else (56.0, 40.0, 23.0, 1.7)
                 source_lbl = "Base estadística global"
+            # Tiempos estimados de llegada (histórico real de esta moneda o respaldo por temporalidad)
+            tf_defaults = {
+                "5m": (0.8, 1.8, 3.5),
+                "15m": (1.5, 4.0, 8.0),
+                "30m": (3.0, 7.0, 14.0),
+                "1h": (5.0, 12.0, 24.0),
+                "4h": (16.0, 36.0, 68.0),
+            }
+            def_h1, def_h2, def_h3 = tf_defaults.get(timeframe, (5.0, 12.0, 24.0))
+            h1 = s.get("avg_hours_tp1") or def_h1
+            h2 = s.get("avg_hours_tp2") or max(h1 * 2.0, def_h2)
+            h3 = s.get("avg_hours_tp3") or max(h2 * 1.8, def_h3)
+
+            def _fmt_eta(hours: float) -> str:
+                if hours < 1.0:
+                    return f"~{int(round(hours * 60))}m"
+                if hours < 24.0:
+                    return f"~{round(hours)}h"
+                return f"~{round(hours / 24.0, 1)}d"
+
             d["probabilities"] = {
                 "tp1_pct": round(p_tp1),
                 "tp2_pct": round(p_tp2),
                 "tp3_pct": round(p_tp3),
+                "eta_tp1": _fmt_eta(float(h1)),
+                "eta_tp2": _fmt_eta(float(h2)),
+                "eta_tp3": _fmt_eta(float(h3)),
                 "profit_factor": round(pf, 2),
                 "sample_trades": n_tr,
                 "source": source_lbl,

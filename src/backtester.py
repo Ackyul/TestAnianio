@@ -36,6 +36,9 @@ class BacktestTrade:
     outcome: str  # "TP3", "TP2+Trail", "TP1+BE", "SL", "OPEN_CLOSE"
     pnl_r: float
     pnl_account_pct: float
+    hours_to_tp1: Optional[float] = None
+    hours_to_tp2: Optional[float] = None
+    hours_to_tp3: Optional[float] = None
 
     def to_dict(self) -> dict:
         return {
@@ -136,18 +139,21 @@ def run_backtest(
                 else:
                     if not active["hit_tp1"] and bar.high >= tp1:
                         active["hit_tp1"] = True
+                        active["hours_to_tp1"] = max(0.25, (bar.open_time - active["entry_time"]) / 3_600_000.0)
                         active["realized_r"] += w1 * tp1_r
                         active["remaining"] -= w1
                         if move_be_after_tp1:
                             active["sl"] = entry
                     if not active["hit_tp2"] and bar.high >= tp2:
                         active["hit_tp2"] = True
+                        active["hours_to_tp2"] = max(0.25, (bar.open_time - active["entry_time"]) / 3_600_000.0)
                         active["realized_r"] += w2 * tp2_r
                         active["remaining"] -= w2
                         if move_be_after_tp1:
                             active["sl"] = tp1
                     if not active["hit_tp3"] and bar.high >= tp3:
                         active["hit_tp3"] = True
+                        active["hours_to_tp3"] = max(0.25, (bar.open_time - active["entry_time"]) / 3_600_000.0)
                         active["realized_r"] += w3 * tp3_r
                         active["remaining"] = 0.0
                         closed_now = True
@@ -162,18 +168,21 @@ def run_backtest(
                 else:
                     if not active["hit_tp1"] and bar.low <= tp1:
                         active["hit_tp1"] = True
+                        active["hours_to_tp1"] = max(0.25, (bar.open_time - active["entry_time"]) / 3_600_000.0)
                         active["realized_r"] += w1 * tp1_r
                         active["remaining"] -= w1
                         if move_be_after_tp1:
                             active["sl"] = entry
                     if not active["hit_tp2"] and bar.low <= tp2:
                         active["hit_tp2"] = True
+                        active["hours_to_tp2"] = max(0.25, (bar.open_time - active["entry_time"]) / 3_600_000.0)
                         active["realized_r"] += w2 * tp2_r
                         active["remaining"] -= w2
                         if move_be_after_tp1:
                             active["sl"] = tp1
                     if not active["hit_tp3"] and bar.low <= tp3:
                         active["hit_tp3"] = True
+                        active["hours_to_tp3"] = max(0.25, (bar.open_time - active["entry_time"]) / 3_600_000.0)
                         active["realized_r"] += w3 * tp3_r
                         active["remaining"] = 0.0
                         closed_now = True
@@ -231,6 +240,9 @@ def run_backtest(
                         outcome=outcome,
                         pnl_r=net_r,
                         pnl_account_pct=pnl_account_pct,
+                        hours_to_tp1=active.get("hours_to_tp1"),
+                        hours_to_tp2=active.get("hours_to_tp2"),
+                        hours_to_tp3=active.get("hours_to_tp3"),
                     )
                 )
                 equity_curve.append({"time": bar.open_time // 1000, "equity": round(equity, 2)})
@@ -308,6 +320,10 @@ def run_backtest(
     )
     expectancy_r = round(sum(t.pnl_r for t in trades) / total, 2) if total > 0 else 0.0
 
+    h1_vals = [t.hours_to_tp1 for t in trades if t.hours_to_tp1 is not None]
+    h2_vals = [t.hours_to_tp2 for t in trades if t.hours_to_tp2 is not None]
+    h3_vals = [t.hours_to_tp3 for t in trades if t.hours_to_tp3 is not None]
+
     summary = {
         "total_trades": total,
         "wins": wins,
@@ -319,6 +335,9 @@ def run_backtest(
         "tp1_hits": tp1_hits,
         "tp2_hits": tp2_hits,
         "tp3_hits": tp3_hits,
+        "avg_hours_tp1": round(sum(h1_vals) / len(h1_vals), 1) if h1_vals else None,
+        "avg_hours_tp2": round(sum(h2_vals) / len(h2_vals), 1) if h2_vals else None,
+        "avg_hours_tp3": round(sum(h3_vals) / len(h3_vals), 1) if h3_vals else None,
         "profit_factor": profit_factor,
         "expectancy_r": expectancy_r,
         "net_return_pct": round(equity - 100.0, 2),

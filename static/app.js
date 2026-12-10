@@ -179,10 +179,14 @@ function copySignal(sig) {
 
 // ==================== TAB 0: MEJORES SEÑALES (100% EN LOCAL / AHORRO EN VERCEL) ====================
 let bestScanRunId = 0;
+let isBestScanning = false;
+let lastBestScanFinishedAt = 0;
 let cloudScanState = null; // Guarda lotes pendientes en Vercel para "+25 Más" bajo demanda
 
 function stopBestSignalsScan() {
   bestScanRunId += 1;
+  isBestScanning = false;
+  lastBestScanFinishedAt = Date.now();
   const btn = document.getElementById("btnScanBest");
   const stopBtn = document.getElementById("btnStopBestScan");
   const progText = document.getElementById("scanProgressText");
@@ -315,6 +319,7 @@ async function runBestSignals() {
 
   btn.disabled = true;
   btn.textContent = "Escaneando...";
+  isBestScanning = true;
   moreBtn?.classList.add("hidden");
   if (!cloudMode) stopBtn?.classList.remove("hidden");
   errEl.classList.add("hidden");
@@ -400,6 +405,8 @@ async function runBestSignals() {
     errEl.classList.remove("hidden");
   } finally {
     if (runId === bestScanRunId) {
+      isBestScanning = false;
+      lastBestScanFinishedAt = Date.now();
       btn.disabled = false;
       btn.textContent = cloudMode ? "Escanear Top 25" : "Escanear Todo";
       stopBtn?.classList.add("hidden");
@@ -526,6 +533,7 @@ async function runScan() {
 
   btn.disabled = true;
   btn.textContent = "Escaneando...";
+  isBestScanning = true;
   errEl.classList.add("hidden");
 
   try {
@@ -699,10 +707,17 @@ function setupAutoRefresh() {
       const bestVisible = document.getElementById("tab-best").classList.contains("active");
       const scannerVisible = document.getElementById("tab-scanner").classList.contains("active");
       const journalVisible = document.getElementById("tab-journal").classList.contains("active");
-      if (bestVisible) runBestSignals();
-      else if (scannerVisible) runScan();
-      else if (journalVisible) loadJournal();
-    }, 60000);
+      if (bestVisible) {
+        // Nunca interrumpir un escaneo en curso; refrescar cada 3 min tras terminar
+        if (!isBestScanning && Date.now() - lastBestScanFinishedAt >= 180000) {
+          runBestSignals();
+        }
+      } else if (scannerVisible) {
+        runScan();
+      } else if (journalVisible) {
+        loadJournal();
+      }
+    }, 30000);
   }
 }
 

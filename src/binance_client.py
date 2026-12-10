@@ -19,24 +19,31 @@ FUTURES_BASE_URLS = [
 ]
 SPOT_FALLBACK_URL = "https://data-api.binance.vision"
 
-DEFAULT_PAIRS = [
-    "BTCUSDT",
-    "ETHUSDT",
-    "SOLUSDT",
-    "BNBUSDT",
-    "XRPUSDT",
-    "DOGEUSDT",
-    "AVAXUSDT",
-    "LINKUSDT",
-    "SUIUSDT",
-    "ADAUSDT",
-    "NEARUSDT",
-    "APTUSDT",
-    "ARBUSDT",
-    "OPUSDT",
-    "WIFUSDT",
-    "PEPEUSDT",
+# Lista verificada de pares reales de Binance Futuros USDT-M (cripto de alta liquidez)
+VERIFIED_FUTURES_PAIRS = [
+    "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
+    "AVAXUSDT", "LINKUSDT", "SUIUSDT", "ADAUSDT", "NEARUSDT", "APTUSDT",
+    "ARBUSDT", "OPUSDT", "WIFUSDT", "PEPEUSDT", "LTCUSDT", "DOTUSDT",
+    "TRXUSDT", "UNIUSDT", "AAVEUSDT", "ATOMUSDT", "FILUSDT", "ETCUSDT",
+    "INJUSDT", "FETUSDT", "RENDERUSDT", "TAOUSDT", "TONUSDT", "ENAUSDT",
+    "PENDLEUSDT", "WLDUSDT", "SEIUSDT", "TIAUSDT", "JUPUSDT", "ONDOUSDT",
+    "BCHUSDT", "HBARUSDT", "XLMUSDT", "ALGOUSDT", "ICPUSDT", "STXUSDT",
+    "GALAUSDT", "SANDUSDT", "MANAUSDT", "CRVUSDT", "LDOUSDT", "MKRUSDT",
+    "SHIBUSDT", "BONKUSDT", "FLOKIUSDT", "HYPEUSDT", "TRUMPUSDT", "VIRTUALUSDT",
 ]
+
+DEFAULT_PAIRS = VERIFIED_FUTURES_PAIRS[:16]
+
+# Stablecoins, activos envueltos y perpetuos TradFi que NUNCA deben analizarse
+EXCLUDED_PREFIXES = (
+    "USDC", "FDUSD", "TUSD", "USDP", "BUSD", "EUR", "AEUR", "USTC",
+    "USD1", "RLUSD", "USDE", "PYUSD", "DAI", "USDD", "XUSD", "BFUSD",
+    "EURI", "PAXG", "WBTC", "WBETH", "BNSOL", "STETH", "USDS", "GUSD",
+    "NVDA", "AAPL", "TSLA", "MSFT", "AMZN", "META", "GOOG", "MU",
+    "AMD", "INTC", "SOXL", "SOXS", "SPY", "QQQ", "COIN", "MSTR",
+    "SNDK", "PLTR", "NFLX", "BABA", "GME", "HOOD", "ORCL", "AVGO",
+    "XAG", "XAU",
+)
 
 # Mapeo de temporalidad a milisegundos
 INTERVAL_MS = {
@@ -182,30 +189,54 @@ class BinanceClient:
         self._set_cached(cache_key, candles)
         return candles
 
+    def get_futures_symbols_set(self) -> set[str]:
+        """Obtiene el conjunto exacto de símbolos activos en Binance Futuros USDT-M."""
+        cached = self._get_cached("futures_symbols_set", ttl=3600.0)
+        if cached is not None:
+            return cached  # type: ignore[return-value]
+
+        for base in FUTURES_BASE_URLS:
+            try:
+                resp = self.session.get(f"{base}/fapi/v1/exchangeInfo", timeout=6)
+                if resp.status_code == 200:
+                    syms = {
+                        str(s.get("symbol", ""))
+                        for s in resp.json().get("symbols", [])
+                        if s.get("contractType") == "PERPETUAL"
+                        and s.get("status") == "TRADING"
+                        and str(s.get("quoteAsset", "")) == "USDT"
+                    }
+                    if syms:
+                        self._set_cached("futures_symbols_set", syms)
+                        return syms
+            except Exception:
+                pass
+
+        # En Vercel/EE.UU. donde fapi está bloqueado, usamos la lista verificada de Futuros USDT-M
+        fallback_set = set(VERIFIED_FUTURES_PAIRS)
+        self._set_cached("futures_symbols_set", fallback_set)
+        return fallback_set
+
     def get_top_pairs(self, limit: int = 20) -> List[dict]:
-        """Devuelve los pares USDT más líquidos por volumen 24h."""
+        """Devuelve los pares cripto USDT-M reales de Binance Futuros más líquidos por volumen 24h."""
         cache_key = f"top_pairs:{limit}"
         cached = self._get_cached(cache_key, ttl=120.0)
         if cached is not None:
             return cached  # type: ignore[return-value]
 
+        valid_futures = self.get_futures_symbols_set()
         data = self._request_json("/fapi/v1/ticker/24hr", "/api/v3/ticker/24hr", {})
         if not isinstance(data, list):
             return [{"symbol": s, "price": 0.0, "change_24h": 0.0, "volume_usdt": 0.0} for s in DEFAULT_PAIRS[:limit]]
 
-        excluded_prefixes = (
-            "USDC", "FDUSD", "TUSD", "USDP", "BUSD", "EUR", "AEUR", "USTC",
-            # Perpetuos de acciones/ETFs tradicionales listados en Binance Futuros
-            "NVDA", "AAPL", "TSLA", "MSFT", "AMZN", "META", "GOOG", "MU",
-            "AMD", "INTC", "SOXL", "SOXS", "SPY", "QQQ", "COIN", "MSTR",
-            "SNDK", "PLTR", "NFLX", "BABA", "GME", "HOOD", "ORCL", "AVGO",
-        )
         usdt_pairs = []
         for item in data:
             sym = str(item.get("symbol", ""))
             if not sym.endswith("USDT") or "_" in sym:
                 continue
-            if any(sym.startswith(p) for p in excluded_prefixes):
+            if sym not in valid_futures:
+                continue
+            if any(sym.startswith(p) for p in EXCLUDED_PREFIXES):
                 continue
             try:
                 qv = float(item.get("quoteVolume", 0.0))
@@ -213,7 +244,10 @@ class BinanceClient:
                 chg = float(item.get("priceChangePercent", 0.0))
             except (TypeError, ValueError):
                 continue
-            if qv < 15_000_000 or price <= 0:
+            # Excluir pares sin volumen real o con precio pegado a 1.000 (stablecoins)
+            if qv < 20_000_000 or price <= 0:
+                continue
+            if 0.985 <= price <= 1.015 and abs(chg) < 0.4:
                 continue
             usdt_pairs.append(
                 {

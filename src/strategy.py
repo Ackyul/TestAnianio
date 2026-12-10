@@ -63,6 +63,9 @@ class SignalResult:
     confluences: List[str] = field(default_factory=list)
     metrics: Dict[str, float] = field(default_factory=dict)
     htf_trend: str = "NEUTRAL"
+    signal_status: str = "EN_ZONA"  # EN_ZONA, ALEJADA, TP1_ALCANZADO, INVALIDADA_SL
+    signal_age_bars: int = 0
+    probabilities: Dict[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -84,9 +87,13 @@ class SignalResult:
             "rr_tp2": round(self.rr_tp2, 2),
             "rr_tp3": round(self.rr_tp3, 2),
             "suggested_leverage": self.suggested_leverage,
+            "max_safe_leverage": max(2, min(50, int(55.0 / max(self.risk_pct, 0.5)))),
             "confluences": self.confluences,
             "metrics": self.metrics,
             "htf_trend": self.htf_trend,
+            "signal_status": self.signal_status,
+            "signal_age_bars": self.signal_age_bars,
+            "probabilities": self.probabilities,
         }
 
 
@@ -120,9 +127,9 @@ def evaluate_bar(
     i: int,
     htf_trend: str,
     htf_macro_aligned: bool,
-    tp1_r: float = 1.2,
-    tp2_r: float = 2.2,
-    tp3_r: float = 3.5,
+    tp1_r: float = 1.0,
+    tp2_r: float = 2.0,
+    tp3_r: float = 3.2,
     min_score: int = 70,
 ) -> SignalResult:
     """
@@ -151,8 +158,10 @@ def evaluate_bar(
 
     ts = ltf_candles[i].open_time
 
-    # Validar que los indicadores clave estén listos
+    # Validar que los indicadores clave estén listos y evitar activos sin volatilidad (stablecoins)
     if any(np.isnan(x) for x in (e9, e21, e50, rsi_v, mh, atr_v, adx_v, vwap_v)):
+        return _neutral_signal(symbol, timeframe, htf_timeframe, ts, c, htf_trend)
+    if c <= 0 or (atr_v / c) < 0.0025:
         return _neutral_signal(symbol, timeframe, htf_timeframe, ts, c, htf_trend)
 
     # Filtro anti-sobreextensión (evita comprar techos o shortear suelos tras caídas/subidas verticales)
@@ -426,24 +435,111 @@ def analyze_live_symbol(
     timeframe: str = "15m",
     min_score: int = 70,
 ) -> SignalResult:
-    """Analiza la última vela cerrada de un par para generar señal en vivo."""
+    """
+    Busca la señal activa más reciente en las últimas 10 velas cerradas y CONGELA sus niveles
+    (Entrada, SL, TP1, TP2, TP3) para que no cambien en cada vela:
+    - Si esa señal ya tocó SL en velas posteriores -> se descarta (evita señales muertas).
+    - Si ya tocó TP1 -> se marca como TP1_ALCANZADO (evita entrar tarde).
+    - Si sigue viva dentro/cerca de la zona -> mantiene los niveles originales fijos.
+    """
     htf_tf = HTF_MAP.get(timeframe, "1h")
     ltf_ind = compute_all_indicators(ltf_candles)
     htf_ind = compute_all_indicators(htf_candles)
 
-    # Usamos la última vela cerrada (-2) para evitar señales falsas en velas aún abiertas
-    idx = len(ltf_candles) - 2 if len(ltf_candles) >= 2 else len(ltf_candles) - 1
-    htf_idx = len(htf_candles) - 2 if len(htf_candles) >= 2 else len(htf_candles) - 1
+    last_closed = len(ltf_candles) - 2 if len(ltf_candles) >= 2 else len(ltf_candles) - 1
+    current_price = ltf_candles[-1].close
+    lookback = min(10, max(1, last_closed - 60))
+    start_bar = max(60, last_closed - lookback)
 
+    # Buscar el primer gatillo válido dentro de la ventana reciente (orden cronológico)
+    htf_ptr = 0
+    htf_len = len(htf_candles)
+    active_sig: Optional[SignalResult] = None
+    active_bar_idx: int = last_closed
+
+    for i in range(start_bar, last_closed + 1):
+        while htf_ptr + 1 < htf_len and htf_candles[htf_ptr + 1].close_time <= ltf_candles[i].open_time:
+            htf_ptr += 1
+
+        if active_sig is not None:
+            # Verificar si la señal congelada tocó SL o TP1 en la vela `i`
+            b = ltf_candles[i]
+            if active_sig.direction == "LONG":
+                if b.low <= active_sig.stop_loss:
+                    active_sig = None  # Tocó SL -> descartada
+                    continue
+                if b.high >= active_sig.tp1:
+                    active_sig.signal_status = "TP1_ALCANZADO"
+            else:
+                if b.high >= active_sig.stop_loss:
+                    active_sig = None  # Tocó SL -> descartada
+                    continue
+                if b.low <= active_sig.tp1:
+                    active_sig.signal_status = "TP1_ALCANZADO"
+            continue
+
+        htf_t, htf_m = get_htf_bias(htf_ind, htf_ptr)
+        cand = evaluate_bar(
+            symbol=symbol,
+            timeframe=timeframe,
+            htf_timeframe=htf_tf,
+            ltf_candles=ltf_candles,
+            ltf_ind=ltf_ind,
+            i=i,
+            htf_trend=htf_t,
+            htf_macro_aligned=htf_m,
+            min_score=min_score,
+        )
+        if cand.direction in ("LONG", "SHORT"):
+            active_sig = cand
+            active_bar_idx = i
+
+    if active_sig is not None:
+        # Verificar también la vela viva actual (-1)
+        live_bar = ltf_candles[-1]
+        if active_sig.direction == "LONG":
+            if live_bar.low <= active_sig.stop_loss:
+                active_sig = None
+            elif live_bar.high >= active_sig.tp1:
+                active_sig.signal_status = "TP1_ALCANZADO"
+        else:
+            if live_bar.high >= active_sig.stop_loss:
+                active_sig = None
+            elif live_bar.low <= active_sig.tp1:
+                active_sig.signal_status = "TP1_ALCANZADO"
+
+    if active_sig is not None:
+        active_sig.signal_age_bars = max(0, last_closed - active_bar_idx)
+        # Comprobar si el precio actual sigue cerca de la zona de entrada
+        if active_sig.signal_status != "TP1_ALCANZADO":
+            r_dist = abs(active_sig.price - active_sig.stop_loss)
+            move_toward_tp = (
+                (current_price - active_sig.price)
+                if active_sig.direction == "LONG"
+                else (active_sig.price - current_price)
+            )
+            if r_dist > 0 and move_toward_tp > r_dist * 0.55:
+                active_sig.signal_status = "ALEJADA"
+            else:
+                active_sig.signal_status = "EN_ZONA"
+        return active_sig
+
+    # Si no hay señal viva, devolver el estado actual de la última vela cerrada para el radar
+    htf_idx = len(htf_candles) - 2 if len(htf_candles) >= 2 else len(htf_candles) - 1
     htf_trend, htf_macro = get_htf_bias(htf_ind, htf_idx)
-    return evaluate_bar(
+    latest = evaluate_bar(
         symbol=symbol,
         timeframe=timeframe,
         htf_timeframe=htf_tf,
         ltf_candles=ltf_candles,
         ltf_ind=ltf_ind,
-        i=idx,
+        i=last_closed,
         htf_trend=htf_trend,
         htf_macro_aligned=htf_macro,
         min_score=min_score,
     )
+    if latest.direction != "NEUTRAL":
+        # Si justo la última vela disparó pero la vela viva ya tocó SL, marcar NEUTRAL
+        latest.direction = "NEUTRAL"
+        latest.signal_status = "INVALIDADA_SL"
+    return latest

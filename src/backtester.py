@@ -67,9 +67,9 @@ def run_backtest(
     min_score: int = 70,
     risk_per_trade_pct: float = 1.0,
     fee_pct_per_side: float = 0.04,
-    tp1_r: float = 1.2,
-    tp2_r: float = 2.2,
-    tp3_r: float = 3.5,
+    tp1_r: float = 1.0,
+    tp2_r: float = 2.0,
+    tp3_r: float = 3.2,
     move_be_after_tp1: bool = True,
 ) -> Dict[str, object]:
     """Ejecuta un backtest histórico completo y retorna métricas + curva de capital + operaciones."""

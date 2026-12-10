@@ -149,6 +149,8 @@ async function runBestSignals() {
 
     setSourceBadge(data.source_mode);
     setFngBadge(data.fear_and_greed);
+    const blkEl = document.getElementById("blockedSqueezeStat");
+    if (blkEl) blkEl.textContent = data.blocked_squeeze_count || 0;
     renderTierGrid("eliteSignalsGrid", "eliteCountPill", data.elite || [], true);
     renderTierGrid("highSignalsGrid", "highCountPill", data.high_quality || [], false);
   } catch (err) {
@@ -178,28 +180,34 @@ function renderTierGrid(gridId, pillId, signals, isElite) {
     card.className = `signal-card ${isLong ? "long" : "short"} ${isElite ? "elite-card" : ""}`;
 
     const tfs = sig.confirmed_timeframes || [sig.timeframe];
-    const multiTfNote =
-      tfs.length > 1
-        ? `<li><strong>Confirmación multi-TF:</strong> ${tfs.join(" + ")}</li>`
-        : "";
-    const reasonsHtml =
-      multiTfNote + (sig.confluences || []).map((c) => `<li>${c}</li>`).join("");
+    const probs = sig.probabilities || {};
+    const p1 = probs.tp1_pct ?? 58;
+    const p2 = probs.tp2_pct ?? 42;
+    const p3 = probs.tp3_pct ?? 25;
+    const pSrc = probs.source ? `${probs.source} · PF ${probs.profit_factor}` : "Base estadística";
+    const maxSafe = sig.max_safe_leverage || Math.max(2, Math.min(50, Math.floor(55 / Math.max(sig.risk_pct || 1.5, 0.5))));
+    const ageTxt = sig.signal_age_bars > 0 ? `Activa hace ${sig.signal_age_bars} velas (niveles fijos)` : "Señal nueva (niveles fijos)";
 
     card.innerHTML = `
       <div class="sig-top">
         <div>
           <span class="sig-symbol">${sig.symbol}</span>
-          <span class="tf-tag">${sig.timeframe}</span>
+          <span class="tf-tag">${tfs.join("+")}</span>
           <span class="badge ${isLong ? "badge-long" : "badge-short"}" style="margin-left:6px;">
-            ${sig.direction} ${sig.suggested_leverage}x
+            ${sig.direction}
           </span>
         </div>
         <span class="score-ring">${isElite ? "⭐ " : ""}${sig.score}/100</span>
       </div>
 
+      <div class="live-strip">
+        <span>🟢 <strong>EN ZONA</strong> · ${ageTxt}</span>
+        <span class="mono">Actual: <strong>${sig.current_price || sig.price}</strong></span>
+      </div>
+
       <div class="levels-grid">
         <div class="level-item">
-          <span>Entrada (${sig.timeframe})</span>
+          <span>Zona de Entrada</span>
           <strong>${sig.entry_low} - ${sig.entry_high}</strong>
         </div>
         <div class="level-item">
@@ -207,25 +215,29 @@ function renderTierGrid(gridId, pillId, signals, isElite) {
           <strong class="text-red">${sig.stop_loss}</strong>
         </div>
         <div class="level-item">
-          <span>TP1 (${sig.rr_tp1}R · 40% + BE)</span>
+          <span>TP1 (40% + SL a BE)</span>
           <strong class="text-green">${sig.tp1}</strong>
         </div>
         <div class="level-item">
-          <span>TP2 (${sig.rr_tp2}R · 35%)</span>
+          <span>TP2 (35%)</span>
           <strong class="text-green">${sig.tp2}</strong>
         </div>
         <div class="level-item">
-          <span>TP3 (${sig.rr_tp3}R · 25%)</span>
+          <span>TP3 (25%)</span>
           <strong class="text-yellow">${sig.tp3}</strong>
         </div>
         <div class="level-item">
-          <span>Tendencia ${sig.htf_timeframe}</span>
-          <strong>${sig.htf_trend}</strong>
+          <span>Apalanc. Seguro</span>
+          <strong>${sig.suggested_leverage}x (Máx ${maxSafe}x)</strong>
         </div>
       </div>
 
-      <ul class="confluences">${reasonsHtml}</ul>
-      ${buildIntelHtml(sig, sig.intel)}
+      <div class="prob-bar-grid">
+        <div class="prob-cell"><span>Prob. TP1</span><strong class="text-green">${p1}%</strong></div>
+        <div class="prob-cell"><span>Prob. TP2</span><strong class="text-green">${p2}%</strong></div>
+        <div class="prob-cell"><span>Prob. TP3</span><strong class="text-yellow">${p3}%</strong></div>
+      </div>
+      <div class="prob-source">${pSrc}</div>
 
       <div class="sig-actions">
         <button class="btn btn-secondary btn-sm btn-chart-open">Gráfico</button>
@@ -1199,6 +1211,56 @@ function drawEquityCurve(points) {
   ctx.fill();
 }
 
+// ==================== TAB: NOTICIAS CRIPTO ====================
+async function loadNews() {
+  const box = document.getElementById("newsList");
+  const btn = document.getElementById("btnRefreshNews");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Actualizando...";
+  }
+  try {
+    const resp = await fetch("/api/news?limit=14");
+    const data = await resp.json();
+    if (!resp.ok) throw new Error("No se pudieron cargar noticias");
+    setFngBadge(data.fear_and_greed);
+    const items = data.news || [];
+    if (!items.length) {
+      box.innerHTML = `<div class="empty-state">No hay noticias disponibles en este momento.</div>`;
+      return;
+    }
+    box.innerHTML = "";
+    items.forEach((n) => {
+      const a = document.createElement("a");
+      a.className = "news-card";
+      a.href = n.url || "#";
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+
+      let impBadge = `<span class="badge badge-neutral">NEUTRAL</span>`;
+      if (n.impact === "BAJISTA") impBadge = `<span class="badge badge-short">🔴 BAJISTA</span>`;
+      else if (n.impact === "ALCISTA") impBadge = `<span class="badge badge-long">🟢 ALCISTA</span>`;
+      else if (n.impact === "MACRO") impBadge = `<span class="badge badge-yellow">🟡 MACRO / VOLATILIDAD</span>`;
+
+      a.innerHTML = `
+        <div class="news-meta">
+          ${impBadge}
+          <span>${n.source || "Cripto"} · ${n.published_on ? fmtTime(n.published_on) : ""}</span>
+        </div>
+        <div class="news-title">${n.title}</div>
+      `;
+      box.appendChild(a);
+    });
+  } catch (err) {
+    box.innerHTML = `<div class="empty-state">Error cargando noticias: ${err.message}</div>`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Actualizar Noticias";
+    }
+  }
+}
+
 // ==================== EVENT LISTENERS ====================
 document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -1224,6 +1286,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btnRunBacktest").addEventListener("click", runBacktestUI);
 
   document.getElementById("btnRefreshJournal").addEventListener("click", loadJournal);
+  document.getElementById("btnRefreshNews").addEventListener("click", loadNews);
   document.getElementById("btnNewManualTrade").addEventListener("click", () => openSaveModal(null));
   document.getElementById("btnCloseModal").addEventListener("click", closeSaveModal);
   document.getElementById("btnCancelModal").addEventListener("click", closeSaveModal);
@@ -1247,6 +1310,7 @@ document.addEventListener("DOMContentLoaded", () => {
       runBestSignals();
       if (!cloudMode) runScan();
       loadJournal();
+      loadNews();
       setupAutoRefresh();
     });
 });

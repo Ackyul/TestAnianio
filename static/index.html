@@ -8,7 +8,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Signal Lab" />
   <title>Binance Futuros Signal Lab — Escáner & Backtester TP1-TP3</title>
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <header class="topbar">
@@ -22,10 +22,11 @@
 
     <nav class="tabs">
       <button class="tab-btn active" data-tab="best">⭐ Mejores Señales</button>
-      <button class="tab-btn" data-tab="scanner">Escáner Completo</button>
       <button class="tab-btn" data-tab="journal">📓 Mis Entradas <span id="journalOpenBadge" class="tab-pill hidden">0</span></button>
-      <button class="tab-btn" data-tab="chart">Gráfico y Riesgo</button>
-      <button class="tab-btn" data-tab="backtest">Backtester Histórico</button>
+      <button class="tab-btn" data-tab="news">📰 Noticias</button>
+      <button class="tab-btn" data-tab="scanner">Escáner</button>
+      <button class="tab-btn" data-tab="chart">Gráfico</button>
+      <button class="tab-btn" data-tab="backtest">Backtest</button>
     </nav>
 
     <div class="status-box">
@@ -40,16 +41,16 @@
     <section id="tab-best" class="tab-panel active">
       <div class="elite-banner">
         <div>
-          <h2>⭐ Buscador Automático de Mejores Señales</h2>
+          <h2>⭐ Mejores Señales (Solo Futuros USDT-M)</h2>
           <p class="muted" style="margin-top:4px;">
-            Escanea automáticamente los pares cripto más líquidos en <strong>30m, 1h y 4h</strong> con filtro macro <strong>EMA200</strong> y protección anti-clímax: prioriza <strong>Score 85–100 (Élite)</strong> y <strong>75–84 (Alta Calidad)</strong>.
+            Niveles <strong>congelados</strong> (no cambian cada vela), solo monedas reales de Binance Futuros con rendimiento positivo, sin stablecoins y bloqueando automáticamente señales muertas o con riesgo de Squeeze.
           </p>
         </div>
         <div class="elite-banner-actions">
-          <div class="stat-chip"><span>Acierto 1h</span><strong class="text-green">60.1%</strong></div>
-          <div class="stat-chip"><span>TP3 (90–100)</span><strong class="text-yellow">37.5%</strong></div>
-          <div class="stat-chip"><span>Profit Factor</span><strong class="text-yellow">2.10 – 2.22</strong></div>
-          <button id="btnScanBest" class="btn btn-primary">Actualizar Mejores</button>
+          <div class="stat-chip"><span>TP1 / TP2 / TP3</span><strong class="text-green">1.0R · 2.0R · 3.2R</strong></div>
+          <div class="stat-chip"><span>Bloqueadas Squeeze</span><strong id="blockedSqueezeStat" class="text-yellow">0</strong></div>
+          <div class="stat-chip"><span>Score 90–100</span><strong class="text-yellow">PF 2.3+</strong></div>
+          <button id="btnScanBest" class="btn btn-primary">Actualizar Señales</button>
         </div>
       </div>
 
@@ -192,6 +193,20 @@
 
       <div id="journalList" class="journal-grid">
         <div class="empty-state">Aún no has guardado ninguna entrada. Haz clic en <strong>📌 Guardar Entrada</strong> en cualquier señal o crea una manual.</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB: NOTICIAS CRIPTO ==================== -->
+    <section id="tab-news" class="tab-panel">
+      <div class="section-header">
+        <div>
+          <h2>📰 Noticias que Mueven el Mercado Cripto</h2>
+          <span class="muted">Titulares en vivo con etiqueta de impacto (FED, ETFs, liquidaciones y regulación) para saber si hay riesgo antes de entrar</span>
+        </div>
+        <button id="btnRefreshNews" class="btn btn-primary">Actualizar Noticias</button>
+      </div>
+      <div id="newsList" class="news-grid">
+        <div class="empty-state">Cargando noticias cripto en vivo...</div>
       </div>
     </section>
 
@@ -475,6 +490,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

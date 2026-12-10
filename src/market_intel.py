@@ -7,14 +7,21 @@ Módulo de Inteligencia de Mercado multi-fuente (100% APIs públicas gratuitas):
 
 from __future__ import annotations
 
+from email.utils import parsedate_to_datetime
 import time
 from typing import Dict, Optional, Tuple
+import xml.etree.ElementTree as ET
 
 import requests
 
 BINANCE_FAPI = "https://fapi.binance.com"
 OKX_API = "https://www.okx.com"
 FNG_API = "https://api.alternative.me/fng/?limit=2"
+RSS_FEEDS = [
+    ("Cointelegraph ES", "https://es.cointelegraph.com/rss"),
+    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+    ("Cointelegraph", "https://cointelegraph.com/rss"),
+]
 
 
 class MarketIntelClient:
@@ -200,3 +207,85 @@ class MarketIntelClient:
         }
         self._set_cached(cache_key, out)
         return out
+
+    def get_crypto_news(self, limit: int = 12) -> list[Dict[str, object]]:
+        """Obtiene noticias cripto recientes en español/inglés vía RSS público (sin API Key) y clasifica impacto."""
+        cache_key = f"crypto_news:{limit}"
+        cached = self._get_cached(cache_key, ttl=300.0)
+        if cached is not None:
+            return cached  # type: ignore[return-value]
+
+        bullish_kw = (
+            "etf inflow", "approval", "approved", "surge", "rally", "bull", "adoption",
+            "buy", "accumulat", "rate cut", "partnership", "rebound", "all-time high",
+            "sube", "repunte", "alcista", "compra", "adopción", "aprobación", "récord", "impulso",
+        )
+        bearish_kw = (
+            "hack", "exploit", "sec ", "lawsuit", "crash", "plunge", "liquidat", "outflow",
+            "ban", "bankrupt", "tariff", "inflation", "rate hike", "dump", "sell-off", "drop",
+            "cae", "caída", "desplome", "bajista", "liquidacion", "demanda", "arancel", "inflación", "hackeo",
+        )
+        macro_kw = (
+            "fed", "fomc", "cpi", "ipc", "inflation", "inflación", "powell",
+            "treasury", "etf", "trump", "sec", "tasa", "tasas", "banco central",
+        )
+
+        items: list[Dict[str, object]] = []
+        seen_titles: set[str] = set()
+
+        for source_name, feed_url in RSS_FEEDS:
+            if len(items) >= limit:
+                break
+            try:
+                resp = self.session.get(feed_url, timeout=6)
+                if resp.status_code != 200:
+                    continue
+                root = ET.fromstring(resp.content)
+                for entry in root.findall(".//item"):
+                    if len(items) >= limit:
+                        break
+                    title = (entry.findtext("title") or "").strip()
+                    link = (entry.findtext("link") or "").strip()
+                    pub_raw = (entry.findtext("pubDate") or "").strip()
+                    if not title or title in seen_titles:
+                        continue
+                    seen_titles.add(title)
+
+                    pub_ms = 0
+                    if pub_raw:
+                        try:
+                            pub_ms = int(parsedate_to_datetime(pub_raw).timestamp() * 1000)
+                        except Exception:
+                            pub_ms = 0
+
+                    low = title.lower()
+                    b_score = sum(1 for k in bullish_kw if k in low)
+                    s_score = sum(1 for k in bearish_kw if k in low)
+                    is_macro = any(k in low for k in macro_kw)
+
+                    if s_score > b_score:
+                        impact = "BAJISTA"
+                    elif b_score > s_score:
+                        impact = "ALCISTA"
+                    elif is_macro:
+                        impact = "MACRO"
+                    else:
+                        impact = "NEUTRAL"
+
+                    items.append(
+                        {
+                            "title": title,
+                            "source": source_name,
+                            "url": link,
+                            "published_on": pub_ms,
+                            "impact": impact,
+                            "is_macro": is_macro,
+                        }
+                    )
+            except Exception:
+                continue
+
+        items.sort(key=lambda x: int(x.get("published_on") or 0), reverse=True)
+        result = items[:limit]
+        self._set_cached(cache_key, result)
+        return result

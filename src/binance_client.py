@@ -91,6 +91,32 @@ class Candle:
         }
 
 
+def resample_candles(candles: List[Candle], target_interval_ms: int) -> List[Candle]:
+    """Agrupa velas (ej. 1h -> 4h) en memoria con cero llamadas HTTP extra."""
+    if not candles:
+        return []
+    buckets: Dict[int, List[Candle]] = {}
+    for c in candles:
+        bucket_start = (c.open_time // target_interval_ms) * target_interval_ms
+        buckets.setdefault(bucket_start, []).append(c)
+
+    out: List[Candle] = []
+    for b_start in sorted(buckets.keys()):
+        grp = buckets[b_start]
+        out.append(
+            Candle(
+                open_time=b_start,
+                open=grp[0].open,
+                high=max(x.high for x in grp),
+                low=min(x.low for x in grp),
+                close=grp[-1].close,
+                volume=sum(x.volume for x in grp),
+                close_time=b_start + target_interval_ms - 1,
+            )
+        )
+    return out
+
+
 class BinanceClient:
     def __init__(self, timeout: int = 12):
         self.session = requests.Session()

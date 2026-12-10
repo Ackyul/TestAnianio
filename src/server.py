@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .backtester import run_backtest
-from .binance_client import DEFAULT_PAIRS, BinanceClient
+from .binance_client import DEFAULT_PAIRS, INTERVAL_MS, BinanceClient, resample_candles
 from .forecaster import forecast_live_candles
 from .indicators import compute_all_indicators, detect_pro_smc, detect_sr_zones
 from .journal import add_trade, delete_trade, load_trades, update_trade
@@ -278,16 +278,101 @@ def scan_market(
     }
 
 
+def _scan_fast_1h(symbol: str, ticker_map: dict) -> Optional[dict]:
+    """
+    Escaneo ultra-rápido (1 sola llamada HTTP de 500 velas 1h -> construye 4h en memoria).
+    Permite barrer 50-80 monedas de todo Binance Futuros en pocos segundos.
+    """
+    try:
+        ltf_candles = client.get_klines(symbol, interval="1h", limit=900, ttl=30.0)
+        if len(ltf_candles) < 250:
+            return None
+        htf_candles = resample_candles(ltf_candles, INTERVAL_MS["4h"])
+        if len(htf_candles) < 205:
+            return None
+        sig = analyze_live_symbol(
+            symbol=symbol,
+            ltf_candles=ltf_candles,
+            htf_candles=htf_candles,
+            timeframe="1h",
+            min_score=75,
+        )
+        if sig.direction == "NEUTRAL" or sig.signal_status != "EN_ZONA":
+            return None
+
+        d = sig.to_dict()
+        d["current_price"] = ltf_candles[-1].close
+        trigger_close_ms = sig.timestamp + 60 * 60 * 1000
+        age_mins = max(1, int((time.time() * 1000 - trigger_close_ms) / 60000))
+        d["age_minutes"] = age_mins
+        d["is_fresh"] = sig.signal_age_bars == 0 and age_mins <= 65
+        tinfo = ticker_map.get(symbol, {})
+        d["change_24h"] = tinfo.get("change_24h", 0.0)
+        d["volume_usdt"] = tinfo.get("volume_usdt", 0.0)
+
+        bt = run_backtest(
+            symbol=symbol,
+            ltf_candles=ltf_candles,
+            htf_candles=htf_candles,
+            timeframe="1h",
+            min_score=70,
+            risk_per_trade_pct=1.0,
+            move_be_after_tp1=True,
+        )
+        s = bt.get("summary", {})
+        n_tr = int(s.get("total_trades", 0))
+        if n_tr >= 3:
+            p_tp1 = float(s.get("tp1_rate_pct", 55.0))
+            p_tp2 = float(s.get("tp2_rate_pct", 38.0))
+            p_tp3 = float(s.get("tp3_rate_pct", 22.0))
+            pf = float(s.get("profit_factor", 1.2))
+            source_lbl = f"Histórico {symbol} ({n_tr} ops)"
+        else:
+            p_tp1, p_tp2, p_tp3, pf = (61.0, 47.0, 27.0, 2.2) if sig.score >= 90 else (56.0, 40.0, 23.0, 1.7)
+            source_lbl = "Base estadística global"
+
+        if n_tr >= 3 and (pf < 1.35 or p_tp1 < 50.0):
+            return None
+
+        h1 = float(s.get("avg_hours_tp1") or 14.0)
+        h2 = max(float(s.get("avg_hours_tp2") or 24.0), h1 * 1.45)
+        h3 = max(float(s.get("avg_hours_tp3") or 36.0), h2 * 1.45)
+
+        def _fmt_eta(hours: float) -> str:
+            if hours < 1.0:
+                return f"~{int(round(hours * 60))}m"
+            if hours < 24.0:
+                return f"~{round(hours)}h"
+            return f"~{round(hours / 24.0, 1)}d"
+
+        d["probabilities"] = {
+            "tp1_pct": round(p_tp1),
+            "tp2_pct": round(p_tp2),
+            "tp3_pct": round(p_tp3),
+            "eta_tp1": _fmt_eta(h1),
+            "eta_tp2": _fmt_eta(h2),
+            "eta_tp3": _fmt_eta(h3),
+            "profit_factor": round(pf, 2),
+            "sample_trades": n_tr,
+            "source": source_lbl,
+        }
+        d["confirmed_timeframes"] = ["1h"]
+        return d
+    except Exception:
+        return None
+
+
 @app.get("/api/top-signals")
 def get_top_signals(
-    limit: int = Query(default=22, ge=6, le=32),
+    limit: int = Query(default=60, ge=10, le=100),
     mode: str = Query(default="combined", pattern="^(combined|movers|volume)$"),
 ):
     """
-    Pre-escanea TODOS los pares reales de Binance Futuros USDT-M (500+) y analiza a fondo
-    las temporalidades ganadoras (30m, 1h y 4h) en los pares con mayor oportunidad del día.
+    Escaneo masivo rápido sobre el mercado completo de Binance Futuros USDT-M (50 pares en Vercel,
+    hasta 80 en PC) usando 1 sola llamada HTTP por moneda (1h + 4h resampleado en memoria).
+    Incluye excepción inteligente de fuerza propia para monedas descorrelacionadas (Score >= 90, PF >= 1.80).
     """
-    effective_limit = min(limit, 16) if IS_VERCEL else limit
+    effective_limit = min(limit, 45) if IS_VERCEL else min(limit, 80)
     universe_size = len(client.get_futures_symbols_set())
     try:
         top_pairs = client.get_top_pairs(limit=effective_limit, mode=mode)
@@ -296,68 +381,16 @@ def get_top_signals(
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    target_tfs = ("5m", "30m", "1h", "4h")
-    tf_priority = {"1h": 4, "30m": 3, "4h": 2, "5m": 1}
-
-    raw_hits: List[dict] = []
-    workers = 12 if IS_VERCEL else 8
+    candidates: List[dict] = []
+    workers = 18 if IS_VERCEL else 14
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futs = [
-            pool.submit(_scan_one, sym, tf, 85 if tf == "5m" else 75, ticker_map, True)
-            for sym in symbols
-            for tf in target_tfs
-        ]
+        futs = [pool.submit(_scan_fast_1h, sym, ticker_map) for sym in symbols]
         for fut in as_completed(futs):
             res = fut.result()
-            if res is None or res["direction"] == "NEUTRAL":
-                continue
-            # Solo señales frescas (excluir las que ya tocaron TP1 o se alejaron demasiado)
-            if res.get("signal_status") != "EN_ZONA":
-                continue
-            probs = res.get("probabilities") or {}
-            # Regla ultra-estricta para 5m: recién salida, Score >= 85, PF >= 1.50 y Prob. TP1 >= 55%
-            if res["timeframe"] == "5m":
-                if (
-                    not res.get("is_fresh")
-                    or res["score"] < 85
-                    or probs.get("sample_trades", 0) < 4
-                    or probs.get("profit_factor", 0.0) < 1.50
-                    or probs.get("tp1_pct", 0) < 55
-                ):
-                    continue
-            else:
-                # Filtro estricto de calidad para 30m/1h/4h: PF >= 1.35 y Prob. TP1 >= 50%
-                if probs.get("sample_trades", 0) >= 3:
-                    if probs.get("profit_factor", 0.0) < 1.35 or probs.get("tp1_pct", 0) < 50:
-                        continue
-            if res["score"] >= 75:
-                raw_hits.append(res)
+            if res is not None:
+                candidates.append(res)
 
-    # Agrupar por símbolo para elegir la mejor temporalidad y marcar confirmación multi-TF
-    by_symbol: dict[str, List[dict]] = {}
-    for hit in raw_hits:
-        by_symbol.setdefault(hit["symbol"], []).append(hit)
-
-    candidates: List[dict] = []
-    for sym, items in by_symbol.items():
-        items.sort(
-            key=lambda x: (
-                x["score"],
-                (x.get("probabilities") or {}).get("profit_factor", 0.0),
-                tf_priority.get(x["timeframe"], 0),
-            ),
-            reverse=True,
-        )
-        best = dict(items[0])
-        same_dir_tfs = sorted(
-            {it["timeframe"] for it in items if it["direction"] == best["direction"]},
-            key=lambda t: tf_priority.get(t, 0),
-            reverse=True,
-        )
-        best["confirmed_timeframes"] = same_dir_tfs
-        candidates.append(best)
-
-    # Enriquecer con Ballenas/Funding + Filtro Director de Bitcoin (evita altcoins contra BTC)
+    # Enriquecer con Ballenas/Funding + Filtro Director de Bitcoin (con excepción de fuerza propia 90+)
     fng = intel_client.get_fear_and_greed()
     btc_regime = _get_cached_btc_regime()
     allowed_alt_dir = btc_regime.get("allowed_alt_dir", "BOTH")
@@ -367,7 +400,7 @@ def get_top_signals(
     high_quality: List[dict] = []
 
     if candidates:
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=8) as pool:
             intel_futs = {
                 pool.submit(intel_client.get_symbol_intel, item["symbol"]): item
                 for item in candidates
@@ -380,11 +413,19 @@ def get_top_signals(
                     intel = None
                 item["intel"] = intel
 
-                # 1. Filtro Director de Bitcoin: no abrir altcoins contra tendencia clara de BTC
+                probs = item.get("probabilities") or {}
+                # 1. Filtro Director de Bitcoin (permite excepción si la moneda tiene fuerza propia 90+ y PF >= 1.80)
                 if item["symbol"] != "BTCUSDT" and allowed_alt_dir in ("LONG", "SHORT"):
                     if item["direction"] != allowed_alt_dir:
-                        blocked_btc += 1
-                        continue
+                        is_decoupled_beast = (
+                            item["score"] >= 90
+                            and probs.get("profit_factor", 0.0) >= 1.80
+                            and probs.get("tp1_pct", 0) >= 60
+                        )
+                        if not is_decoupled_beast:
+                            blocked_btc += 1
+                            continue
+                        item["confirmed_timeframes"] = ["1h", "Fuerza Propia"]
 
                 # 2. Bloquear automáticamente señales que chocan contra un Squeeze confirmado
                 if intel:
@@ -403,7 +444,7 @@ def get_top_signals(
                     item["tier"] = "HIGH"
                     high_quality.append(item)
 
-    # Ordenar primero las MÁS RECIENTES (menor age_minutes / recién salidas) para entradas al momento
+    # Ordenar primero las MÁS RECIENTES para entradas al momento
     elite.sort(
         key=lambda x: (
             0 if x.get("is_fresh") else 1,
@@ -426,7 +467,7 @@ def get_top_signals(
         "mode": mode,
         "universe_size": universe_size,
         "scanned_pairs": len(symbols),
-        "timeframes_scanned": list(target_tfs),
+        "timeframes_scanned": ["1h"],
         "blocked_squeeze_count": blocked_squeeze,
         "blocked_btc_count": blocked_btc,
         "elite_count": len(elite),

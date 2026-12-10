@@ -171,7 +171,7 @@ async function runBestSignals() {
   errEl.classList.add("hidden");
 
   try {
-    const resp = await fetch(`/api/top-signals?limit=22&mode=${mode}`);
+    const resp = await fetch(`/api/top-signals?limit=60&mode=${mode}`);
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || "Error buscando mejores señales");
 

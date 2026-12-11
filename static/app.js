@@ -506,9 +506,10 @@ function renderTierGrid(gridId, pillId, signals, isElite, isScanning = false) {
       <div class="prob-source">${pSrc}</div>
 
       <div class="sig-actions">
+        <a class="btn btn-primary btn-sm" href="https://www.binance.com/es/futures/${sig.symbol}" target="_blank" rel="noopener noreferrer">Binance ↗</a>
         <button class="btn btn-secondary btn-sm btn-chart-open">Gráfico</button>
         <button class="btn btn-success btn-sm btn-save-sig">📌 Guardar</button>
-        <button class="btn btn-primary btn-sm btn-copy-sig">Copiar</button>
+        <button class="btn btn-secondary btn-sm btn-copy-sig">Copiar</button>
       </div>
     `;
 
@@ -638,9 +639,10 @@ function renderActiveSignals(signals) {
       ${buildIntelHtml(sig, sig.intel)}
 
       <div class="sig-actions">
+        <a class="btn btn-primary btn-sm" href="https://www.binance.com/es/futures/${sig.symbol}" target="_blank" rel="noopener noreferrer">Binance ↗</a>
         <button class="btn btn-secondary btn-sm btn-chart-open">Gráfico</button>
         <button class="btn btn-success btn-sm btn-save-sig">📌 Guardar</button>
-        <button class="btn btn-primary btn-sm btn-copy-sig">Copiar</button>
+        <button class="btn btn-secondary btn-sm btn-copy-sig">Copiar</button>
       </div>
     `;
 
@@ -1870,9 +1872,10 @@ async function loadExplosions() {
         </div>
 
         <div class="sig-actions">
+          <a class="btn btn-primary btn-sm" href="https://www.binance.com/es/futures/${ev.symbol}" target="_blank" rel="noopener noreferrer">Binance ↗</a>
           <button class="btn btn-secondary btn-sm btn-open-5m">Gráfico 5m</button>
           <button class="btn btn-success btn-sm btn-save-exp">📌 Guardar</button>
-          <button class="btn btn-primary btn-sm btn-copy-exp">Copiar</button>
+          <button class="btn btn-secondary btn-sm btn-copy-exp">Copiar</button>
         </div>
       `;
       card.querySelector(".btn-open-5m").addEventListener("click", () => openSymbolInChart(ev.symbol, "5m"));

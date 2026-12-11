@@ -237,13 +237,15 @@ class ExplosionMonitor:
         movers.sort(key=lambda x: abs(x["pct_move"]), reverse=True)
         top_movers = movers[:12]
 
-        # Enriquecer los candidatos con volumen real de velas 5m + niveles completos de entrada/SL/TP1-3
+        # Enriquecer los candidatos con volumen real de velas 5m + filtro estricto (solo operables)
         enriched: List[dict] = []
+        filtered_out = 0
         for m in top_movers:
             sym = m["symbol"]
             vol_ratio = 1.0
             candle_5m_pct = m["pct_move"]
             c5 = []
+            wick_rejected = False
             try:
                 c5 = client.get_klines(sym, interval="5m", limit=20, ttl=15.0)
                 if len(c5) >= 10:
@@ -254,19 +256,32 @@ class ExplosionMonitor:
                     c_last = c5[-1]
                     if c_last.open > 0:
                         candle_5m_pct = round((c_last.close - c_last.open) / c_last.open * 100.0, 2)
+                    # Filtrar automáticamente velas que ya rebotaron con mecha gigante (>45% del rango)
+                    rng = c_last.high - c_last.low
+                    if rng > 0:
+                        if m["direction"] == "DUMP":
+                            lower_wick = (min(c_last.open, c_last.close) - c_last.low) / rng
+                            if lower_wick > 0.45:
+                                wick_rejected = True
+                        else:
+                            upper_wick = (c_last.high - max(c_last.open, c_last.close)) / rng
+                            if upper_wick > 0.45:
+                                wick_rejected = True
             except Exception:
                 pass
 
             abs_mv = max(abs(m["pct_move"]), abs(candle_5m_pct))
+            # Auto-ignorar ruido (<3x vol), monedas ya extendidas (>=7.5%) y mechas de rechazo
+            if vol_ratio < min_vol_ratio or abs_mv >= 7.5 or wick_rejected:
+                filtered_out += 1
+                continue
+
             if abs_mv < 4.0:
                 stage = "ARRANQUE_TEMPRANO"
                 stage_label = "⚡ ARRANQUE TEMPRANO"
-            elif abs_mv < 7.5:
+            else:
                 stage = "IMPULSO_FUERTE"
                 stage_label = "🔥 IMPULSO FUERTE"
-            else:
-                stage = "EXTENDIDA"
-                stage_label = "⚠️ EXTENDIDA (ESPERAR REBOTE)"
 
             levels = compute_explosion_levels(m["price"], m["direction"], c5)
             ev = {

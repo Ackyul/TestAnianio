@@ -73,12 +73,17 @@ def inspect_symbol(client: BinanceClient, pair: dict, min_move_pct: float, min_v
         move_display = best_pct if abs(best_pct) >= min_move_pct else pct_10m
         direction = "DUMP" if move_display < 0 else "PUMP"
         abs_mv = abs(move_display)
-        if abs_mv < 4.5:
-            stage = "ARRANQUE TEMPRANO"
-        elif abs_mv < 8.0:
-            stage = "IMPULSO FUERTE"
-        else:
-            stage = "EXTENDIDA (ESPERAR REBOTE)"
+        # Auto-ignorar monedas ya extendidas (>= 7.5%) o velas con mecha gigante de rebote (>45%)
+        if abs_mv >= 7.5:
+            return None
+        rng = c_live.high - c_live.low
+        if rng > 0:
+            if direction == "DUMP" and ((min(c_live.open, c_live.close) - c_live.low) / rng) > 0.45:
+                return None
+            if direction == "PUMP" and ((c_live.high - max(c_live.open, c_live.close)) / rng) > 0.45:
+                return None
+
+        stage = "ARRANQUE TEMPRANO" if abs_mv < 4.5 else "IMPULSO FUERTE"
 
         levels = compute_explosion_levels(c_live.close, direction, c5)
         return {

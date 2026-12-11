@@ -1,0 +1,33 @@
+name: Alertas 24-7 de Explosiones al Celular
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: explosion-alerts
+  cancel-in-progress: true
+
+jobs:
+  watch-explosions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install lightweight dependency
+        run: pip install --quiet requests
+
+      - name: Run 5m Explosion Watcher
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          MIN_MOVE_PCT: "2.5"
+          MIN_VOL_RATIO: "3.5"
+        run: python scripts/github_alert_watcher.py

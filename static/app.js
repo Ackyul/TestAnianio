@@ -714,10 +714,8 @@ function setupAutoRefresh() {
       const scannerVisible = document.getElementById("tab-scanner").classList.contains("active");
       const journalVisible = document.getElementById("tab-journal").classList.contains("active");
       if (bestVisible) {
-        // Nunca interrumpir un escaneo en curso; refrescar cada 3 min tras terminar
-        if (!isBestScanning && Date.now() - lastBestScanFinishedAt >= 180000) {
-          runBestSignals();
-        }
+        // No re-escanear 471 monedas en bucle automático para proteger el límite de IP de Binance
+        // (el usuario pulsa "Escanear Todo" cuando quiera actualizar el mercado completo)
       } else if (explosionsVisible) {
         loadExplosions();
       } else if (scannerVisible) {

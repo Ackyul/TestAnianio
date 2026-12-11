@@ -139,8 +139,28 @@ class BinanceClient:
     def _set_cached(self, key: str, value: object) -> None:
         self._cache[key] = (time.time(), value)
 
-    def _request_json(self, futures_path: str, spot_path: str, params: dict) -> object:
+    def _request_json(
+        self,
+        futures_path: str,
+        spot_path: str,
+        params: dict,
+        prefer_vision: bool = False,
+    ) -> object:
         last_err: Optional[Exception] = None
+
+        # Para descargas masivas de velas, usar primero data-api.binance.vision (CDN público separado)
+        # para NO consumir jamás el límite de IP de fapi.binance.com donde el usuario opera en Binance.
+        if prefer_vision:
+            try:
+                resp = self.session.get(
+                    f"{SPOT_FALLBACK_URL}{spot_path}", params=params, timeout=self.timeout
+                )
+                if resp.status_code == 200:
+                    self.source_mode = "futures"
+                    return resp.json()
+            except Exception as exc:
+                last_err = exc
+
         for base in FUTURES_BASE_URLS:
             try:
                 resp = self.session.get(
@@ -149,29 +169,32 @@ class BinanceClient:
                 if resp.status_code == 200:
                     self.source_mode = "futures"
                     return resp.json()
-                # Si es 451 (geo-restricción), pasamos directo al fallback
-                if resp.status_code == 451:
-                    last_err = RuntimeError(f"HTTP 451 en {base}")
+                # Si es 451 (geo-restricción) o 429/418 (rate-limit), NO reintentar otros fapi
+                if resp.status_code in (451, 429, 418):
+                    last_err = RuntimeError(f"HTTP {resp.status_code} en {base}")
                     break
                 last_err = RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
             except Exception as exc:
                 last_err = exc
 
-        # Fallback a Binance Vision (datos públicos globales sin bloqueo regional)
-        try:
-            resp = self.session.get(
-                f"{SPOT_FALLBACK_URL}{spot_path}", params=params, timeout=self.timeout
-            )
-            if resp.status_code == 200:
-                self.source_mode = "spot-fallback"
-                return resp.json()
-            raise RuntimeError(
-                f"Fallback HTTP {resp.status_code}: {resp.text[:200]}"
-            )
-        except Exception as exc:
-            raise RuntimeError(
-                f"No se pudo conectar a Binance ({last_err} | fallback: {exc})"
-            ) from exc
+        if not prefer_vision:
+            # Fallback a Binance Vision (datos públicos globales sin bloqueo regional)
+            try:
+                resp = self.session.get(
+                    f"{SPOT_FALLBACK_URL}{spot_path}", params=params, timeout=self.timeout
+                )
+                if resp.status_code == 200:
+                    self.source_mode = "spot-fallback"
+                    return resp.json()
+                raise RuntimeError(
+                    f"Fallback HTTP {resp.status_code}: {resp.text[:200]}"
+                )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"No se pudo conectar a Binance ({last_err} | fallback: {exc})"
+                ) from exc
+
+        raise RuntimeError(f"No se pudo conectar a Binance ({last_err})")
 
     def _get_mexc_klines(self, symbol: str, interval: str, limit: int) -> List[Candle]:
         """Respaldo global vía MEXC Futuros para monedas solo-Futuros (FIGHT, JCT, PIEVERSE, HYPE, etc.)."""
@@ -237,7 +260,7 @@ class BinanceClient:
                     params["endTime"] = end_time
 
                 rows = self._request_json(
-                    "/fapi/v1/klines", "/api/v3/klines", params=params
+                    "/fapi/v1/klines", "/api/v3/klines", params=params, prefer_vision=True
                 )
                 if not isinstance(rows, list) or not rows:
                     break

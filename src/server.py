@@ -52,7 +52,7 @@ client = BinanceClient()
 intel_client = MarketIntelClient()
 explosion_monitor = ExplosionMonitor(is_vercel=IS_VERCEL)
 if not IS_VERCEL:
-    explosion_monitor.start_background_watcher(client, interval_sec=20)
+    explosion_monitor.start_background_watcher(client, interval_sec=35)
 
 
 class AlertsConfigRequest(BaseModel):
@@ -486,7 +486,7 @@ def get_top_signals(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     candidates: List[dict] = []
-    workers = 18 if IS_VERCEL else 24
+    workers = 14 if IS_VERCEL else 10
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futs = [pool.submit(_scan_fast_1h, sym, ticker_map) for sym in symbols]
         for fut in as_completed(futs):
@@ -606,10 +606,10 @@ def get_market_universe(
         "universe_size": universe_size,
         "total_active": len(pairs),
         "symbols": [p["symbol"] for p in pairs],
-        "batch_size_1h": 25 if IS_VERCEL else 60,
-        "batch_size_15m": 25 if IS_VERCEL else 60,
-        "batch_size_30m": 14 if IS_VERCEL else 36,
-        "batch_size_5m": 14 if IS_VERCEL else 36,
+        "batch_size_1h": 25 if IS_VERCEL else 35,
+        "batch_size_15m": 25 if IS_VERCEL else 35,
+        "batch_size_30m": 14 if IS_VERCEL else 24,
+        "batch_size_5m": 14 if IS_VERCEL else 24,
     }
 
 
@@ -642,7 +642,7 @@ def scan_market_batch(
         pass
 
     candidates: List[dict] = []
-    workers = 18 if IS_VERCEL else 24
+    workers = 14 if IS_VERCEL else 10
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futs = [pool.submit(_scan_fast_tf, sym, ticker_map, timeframe) for sym in batch_syms]
         for fut in as_completed(futs):

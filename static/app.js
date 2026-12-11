@@ -1819,13 +1819,14 @@ async function loadExplosions() {
       const card = document.createElement("div");
       card.className = `signal-card ${isLong ? "long" : "short"}`;
       const minsTxt = ev.window_sec < 60 ? `${ev.window_sec}s` : `${(ev.window_sec / 60).toFixed(1)}m`;
+      const expScore = ev.score ?? (ev.vol_ratio >= 5 ? 85 : 75);
       const sigForActions = {
         ...ev,
         direction: isLong ? "LONG" : "SHORT",
         timeframe: "5m",
         htf_timeframe: "30m",
         htf_trend: isLong ? "PUMP 5m" : "DUMP 5m",
-        score: ev.vol_ratio >= 4 ? 90 : 82,
+        score: expScore,
       };
       const probs = ev.probabilities || {};
       const p1 = probs.tp1_pct ?? 58;
@@ -1841,11 +1842,12 @@ async function loadExplosions() {
           <div>
             <span class="sig-symbol">${ev.symbol}</span>
             <span class="tf-tag">5m</span>
+            <span class="tf-tag">Vol ${ev.vol_ratio}x</span>
             <span class="badge ${isLong ? "badge-long" : "badge-short"}" style="margin-left:6px;">
               ${isLong ? "LONG" : "SHORT"} (${ev.pct_move >= 0 ? "+" : ""}${ev.pct_move}% en ${minsTxt})
             </span>
           </div>
-          <span class="score-ring">Vol ${ev.vol_ratio}x</span>
+          <span class="score-ring">${expScore >= 80 ? "⭐ " : ""}${expScore}/100</span>
         </div>
 
         <div class="live-strip">

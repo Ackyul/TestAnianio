@@ -155,6 +155,57 @@ def compute_explosion_probabilities(c5: list, symbol: str) -> dict:
     }
 
 
+def compute_explosion_score(
+    vol_ratio: float,
+    abs_mv: float,
+    probs: dict,
+    c5: list,
+    trade_dir: str,
+    counter_wick_ratio: float,
+) -> int:
+    """Puntaje 0-100 de calidad para cada explosión 5m (volumen + histórico TP1 + vela limpia + EMA)."""
+    score = 0
+    # 1. Fuerza del volumen ballena (hasta 35 pts)
+    if vol_ratio >= 8.0:
+        score += 35
+    elif vol_ratio >= 5.0:
+        score += 28
+    elif vol_ratio >= 4.0:
+        score += 22
+    else:
+        score += 15
+
+    # 2. Probabilidad histórica de TP1 en esta moneda (hasta 30 pts)
+    p1 = int(probs.get("tp1_pct", 55))
+    if p1 >= 70:
+        score += 30
+    elif p1 >= 58:
+        score += 22
+    elif p1 >= 50:
+        score += 15
+    elif p1 >= 40:
+        score += 10
+    else:
+        score += 4
+
+    # 3. Etapa y limpieza de la vela (hasta 20 pts)
+    score += 15 if abs_mv < 4.0 else 10
+    if counter_wick_ratio < 0.20:
+        score += 5
+
+    # 4. Alineación con tendencia rápida 5m (EMA20 vs EMA50, hasta 15 pts)
+    if len(c5) >= 50:
+        closes = [c.close for c in c5]
+        sma20 = sum(closes[-20:]) / 20.0
+        sma50 = sum(closes[-50:]) / 50.0
+        aligned = (trade_dir == "LONG" and sma20 > sma50) or (trade_dir == "SHORT" and sma20 < sma50)
+        score += 15 if aligned else 5
+    else:
+        score += 8
+
+    return max(20, min(100, int(score)))
+
+
 def compute_explosion_levels(price: float, direction: str, c5: list) -> dict:
     """Calcula Zona de Entrada, Stop Loss, TP1/TP2/TP3 y apalancamiento seguro para una explosión 5m."""
     dec = _price_decimals(price)
@@ -362,6 +413,7 @@ class ExplosionMonitor:
             candle_5m_pct = m["pct_move"]
             c5 = []
             wick_rejected = False
+            counter_wick_ratio = 0.25
             try:
                 c5 = client.get_klines(sym, interval="5m", limit=240, ttl=15.0)
                 if len(c5) >= 10:
@@ -376,12 +428,12 @@ class ExplosionMonitor:
                     rng = c_last.high - c_last.low
                     if rng > 0:
                         if m["direction"] == "DUMP":
-                            lower_wick = (min(c_last.open, c_last.close) - c_last.low) / rng
-                            if lower_wick > 0.45:
+                            counter_wick_ratio = (min(c_last.open, c_last.close) - c_last.low) / rng
+                            if counter_wick_ratio > 0.45:
                                 wick_rejected = True
                         else:
-                            upper_wick = (c_last.high - max(c_last.open, c_last.close)) / rng
-                            if upper_wick > 0.45:
+                            counter_wick_ratio = (c_last.high - max(c_last.open, c_last.close)) / rng
+                            if counter_wick_ratio > 0.45:
                                 wick_rejected = True
             except Exception:
                 pass
@@ -401,10 +453,19 @@ class ExplosionMonitor:
 
             levels = compute_explosion_levels(m["price"], m["direction"], c5)
             probs = compute_explosion_probabilities(c5, sym)
+            exp_score = compute_explosion_score(
+                vol_ratio=vol_ratio,
+                abs_mv=abs_mv,
+                probs=probs,
+                c5=c5,
+                trade_dir=levels["trade_dir"],
+                counter_wick_ratio=counter_wick_ratio,
+            )
             ev = {
                 "symbol": sym,
                 "direction": levels["trade_dir"],
                 "explosion_type": m["direction"],
+                "score": exp_score,
                 "price": m["price"],
                 "current_price": m["price"],
                 "pct_move": m["pct_move"],
@@ -483,9 +544,9 @@ class ExplosionMonitor:
             for sym in expired_syms:
                 self._pinned.pop(sym, None)
 
-            # Ordenar: primero las ACTIVAS más recientes, luego las ya resueltas
+            # Ordenar: primero las ACTIVAS por mayor puntaje, luego las ya resueltas
             active_list.sort(
-                key=lambda x: (0 if x.get("live_status") == "ACTIVA" else 1, x.get("age_sec", 999))
+                key=lambda x: (0 if x.get("live_status") == "ACTIVA" else 1, -(x.get("score") or 0), x.get("age_sec", 999))
             )
 
             self._latest_events = active_list

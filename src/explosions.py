@@ -101,6 +101,7 @@ class ExplosionMonitor:
         # symbol -> deque of (timestamp_sec, price)
         self._history: Dict[str, Deque[Tuple[float, float]]] = {}
         self._last_alerts: Dict[str, float] = {}
+        self._pinned: Dict[str, dict] = {}
         self._latest_events: List[dict] = []
         self._last_poll_ts: float = 0.0
         self._config: dict = self._load_config()
@@ -325,7 +326,52 @@ class ExplosionMonitor:
                     self.send_ntfy(title=title, message=body, priority="urgent" if abs_mv >= 3.5 else "high", tags=tag)
 
         with self._lock:
-            self._latest_events = enriched
+            # Fijar nuevas explosiones con niveles congelados (no desaparecen al refrescar durante 10 min)
+            for ev in enriched:
+                sym = ev["symbol"]
+                if sym not in self._pinned:
+                    ev["pinned_ts"] = now
+                    ev["live_status"] = "ACTIVA"
+                    ev["live_status_label"] = "🟢 ACTIVA (Niveles fijos)"
+                    self._pinned[sym] = ev
+
+            # Actualizar precio en vivo y estado (ACTIVA / TP1 / SL) de todas las fijadas (TTL 10 min)
+            active_list: List[dict] = []
+            expired_syms: List[str] = []
+            for sym, ev in self._pinned.items():
+                age_s = now - float(ev.get("pinned_ts", now))
+                if age_s > 600.0:
+                    expired_syms.append(sym)
+                    continue
+                cur_p = price_map.get(sym, ev.get("current_price", ev["price"]))
+                ev["current_price"] = cur_p
+                ev["age_sec"] = int(age_s)
+                if ev.get("live_status") == "ACTIVA":
+                    if ev["direction"] == "LONG":
+                        if cur_p >= ev["tp1"]:
+                            ev["live_status"] = "TP1_HIT"
+                            ev["live_status_label"] = "✅ TP1 ALCANZADO"
+                        elif cur_p <= ev["stop_loss"]:
+                            ev["live_status"] = "SL_HIT"
+                            ev["live_status_label"] = "🛑 SL TOCADO"
+                    else:
+                        if cur_p <= ev["tp1"]:
+                            ev["live_status"] = "TP1_HIT"
+                            ev["live_status_label"] = "✅ TP1 ALCANZADO"
+                        elif cur_p >= ev["stop_loss"]:
+                            ev["live_status"] = "SL_HIT"
+                            ev["live_status_label"] = "🛑 SL TOCADO"
+                active_list.append(dict(ev))
+
+            for sym in expired_syms:
+                self._pinned.pop(sym, None)
+
+            # Ordenar: primero las ACTIVAS más recientes, luego las ya resueltas
+            active_list.sort(
+                key=lambda x: (0 if x.get("live_status") == "ACTIVA" else 1, x.get("age_sec", 999))
+            )
+
+            self._latest_events = active_list
             self._last_poll_ts = now
             warmup_sec = 0
             if self._history:
@@ -336,7 +382,7 @@ class ExplosionMonitor:
         return {
             "tracked_pairs": len(price_map),
             "warmup_sec": warmup_sec,
-            "events": enriched,
+            "events": active_list,
             "last_poll_ts": int(now * 1000),
             "config": cfg,
         }

@@ -1840,8 +1840,8 @@ async function loadExplosions() {
         </div>
 
         <div class="live-strip">
-          <span><strong>${ev.stage_label}</strong></span>
-          <span class="mono">Actual: <strong>${ev.price}</strong></span>
+          <span><strong>${ev.live_status_label || ev.stage_label}</strong>${ev.age_sec ? ` (hace ${Math.max(1, Math.round(ev.age_sec / 60))}m)` : ""}</span>
+          <span class="mono">Actual: <strong>${ev.current_price || ev.price}</strong></span>
         </div>
 
         <div class="levels-grid">

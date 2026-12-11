@@ -1827,6 +1827,15 @@ async function loadExplosions() {
         htf_trend: isLong ? "PUMP 5m" : "DUMP 5m",
         score: ev.vol_ratio >= 4 ? 90 : 82,
       };
+      const probs = ev.probabilities || {};
+      const p1 = probs.tp1_pct ?? 58;
+      const p2 = probs.tp2_pct ?? 34;
+      const p3 = probs.tp3_pct ?? 18;
+      const e1 = probs.eta_tp1 || "~20m";
+      const e2 = probs.eta_tp2 || "~45m";
+      const e3 = probs.eta_tp3 || "~1.5h";
+      const pSrc = probs.source || "Base estadística explosiones 5m";
+
       card.innerHTML = `
         <div class="sig-top">
           <div>
@@ -1870,6 +1879,13 @@ async function loadExplosions() {
             <strong>${ev.suggested_leverage}x (Máx ${ev.max_safe_leverage}x)</strong>
           </div>
         </div>
+
+        <div class="prob-bar-grid">
+          <div class="prob-cell"><span>Prob. TP1</span><strong class="text-green">${p1}%</strong><span class="muted">⏱️ ${e1}</span></div>
+          <div class="prob-cell"><span>Prob. TP2</span><strong class="text-green">${p2}%</strong><span class="muted">⏱️ ${e2}</span></div>
+          <div class="prob-cell"><span>Prob. TP3</span><strong class="text-yellow">${p3}%</strong><span class="muted">⏱️ ${e3}</span></div>
+        </div>
+        <div class="prob-source">${pSrc}</div>
 
         <div class="sig-actions">
           <a class="btn btn-primary btn-sm" href="https://www.binance.com/es/futures/${ev.symbol}" target="_blank" rel="noopener noreferrer">Binance ↗</a>

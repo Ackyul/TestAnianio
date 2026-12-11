@@ -1833,7 +1833,7 @@ async function loadExplosions() {
 
     grid.innerHTML = "";
     events.forEach((ev) => {
-      const isLong = ev.direction === "LONG" || ev.explosion_type === "PUMP";
+      const isLong = ev.direction === "LONG";
       const card = document.createElement("div");
       card.className = `signal-card ${isLong ? "long" : "short"}`;
       const minsTxt = ev.window_sec < 60 ? `${ev.window_sec}s` : `${(ev.window_sec / 60).toFixed(1)}m`;

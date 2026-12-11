@@ -22,6 +22,7 @@
 
     <nav class="tabs">
       <button class="tab-btn active" data-tab="best">⭐ Mejores Señales</button>
+      <button class="tab-btn" data-tab="explosions">🚨 Explosiones <span id="explosionsBadge" class="tab-pill hidden">0</span></button>
       <button class="tab-btn" data-tab="journal">📓 Mis Entradas <span id="journalOpenBadge" class="tab-pill hidden">0</span></button>
       <button class="tab-btn" data-tab="news">📰 Noticias</button>
       <button class="tab-btn" data-tab="scanner">Escáner</button>
@@ -98,6 +99,68 @@
       </div>
       <div id="highSignalsGrid" class="signals-grid">
         <div class="empty-state">Esperando resultados...</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB: RADAR DE EXPLOSIONES + ALERTAS AL CELULAR ==================== -->
+    <section id="tab-explosions" class="tab-panel">
+      <div class="controls-card" style="flex-direction:column; align-items:stretch; gap:14px;">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;">
+          <div>
+            <h2>📱 Alertas Instantáneas al Celular (vía ntfy gratis · 0 gasto en Vercel)</h2>
+            <p class="muted" style="margin-top:4px;">
+              Tu PC vigila los <strong>522 pares de Binance Futuros cada 20s</strong> y te manda un aviso Push con sonido cuando una moneda explota tipo <code>PARTI</code> (±2.2% en ≤5 min + volumen ≥3x).
+            </p>
+          </div>
+          <label class="toggle-label">
+            <input type="checkbox" id="alertEnabled" />
+            <span>Activar alertas al celular</span>
+          </label>
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end;">
+          <div class="control-group" style="flex:1; min-width:220px;">
+            <label for="alertTopic">Tema privado ntfy (elige un nombre único)</label>
+            <input id="alertTopic" type="text" placeholder="Ej: binance-ackyul-8492" />
+          </div>
+          <div class="control-group" style="min-width:140px;">
+            <label for="alertMinMove">Movimiento mín. (≤5m)</label>
+            <select id="alertMinMove">
+              <option value="1.8">1.8% (Más alertas)</option>
+              <option value="2.2" selected>2.2% (Equilibrado)</option>
+              <option value="3.0">3.0% (Solo fuertes)</option>
+              <option value="4.0">4.0% (Solo brutales)</option>
+            </select>
+          </div>
+          <div class="control-group" style="min-width:140px;">
+            <label for="alertMinVol">Volumen mínimo 5m</label>
+            <select id="alertMinVol">
+              <option value="2.5">2.5x lo normal</option>
+              <option value="3.0" selected>3.0x lo normal</option>
+              <option value="4.0">4.0x (Ballena fuerte)</option>
+              <option value="5.0">5.0x (Extremo)</option>
+            </select>
+          </div>
+          <button id="btnSaveAlerts" class="btn btn-primary">💾 Guardar</button>
+          <button id="btnTestAlert" class="btn btn-success">🔔 Probar en Celular</button>
+          <button id="btnRefreshExplosions" class="btn btn-secondary">🔄 Actualizar</button>
+        </div>
+
+        <div class="muted" style="font-size:12px; line-height:1.5;">
+          <strong>Configuración en 30 segundos:</strong>
+          1) Instala la app gratis <strong>ntfy</strong> en tu celular (Play Store / App Store) ·
+          2) Pulsa <strong>+</strong> en la app y suscríbete exactamente al mismo <em>Tema privado</em> que pusiste arriba ·
+          3) Pulsa <strong>Guardar</strong> y luego <strong>Probar en Celular</strong>.
+          <span id="alertStatusMsg" style="margin-left:8px; font-weight:600;"></span>
+        </div>
+      </div>
+
+      <div class="section-header" style="margin-top:20px;">
+        <h2>🚨 Dumps y Pumps en Curso (≤ 5 min) <span id="explosionsCountPill" class="pill">0</span></h2>
+        <span id="explosionsWarmupInfo" class="muted">Vigilando 522 pares de Binance Futuros en tiempo real...</span>
+      </div>
+      <div id="explosionsGrid" class="signals-grid">
+        <div class="empty-state">Calentando radar de 5 minutos (toma ~30 segundos la primera vez)...</div>
       </div>
     </section>
 
@@ -538,6 +601,6 @@
 
   <datalist id="futuresSymbolsList"></datalist>
 
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/app.js?v=24"></script>
 </body>
 </html>

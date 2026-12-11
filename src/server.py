@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from .backtester import run_backtest
 from .binance_client import DEFAULT_PAIRS, INTERVAL_MS, BinanceClient, resample_candles
+from .explosions import ExplosionMonitor
 from .forecaster import forecast_live_candles
 from .indicators import compute_all_indicators, detect_pro_smc, detect_sr_zones
 from .journal import add_trade, delete_trade, load_trades, update_trade
@@ -49,6 +50,21 @@ async def vercel_cdn_cache_middleware(request: Request, call_next):
 
 client = BinanceClient()
 intel_client = MarketIntelClient()
+explosion_monitor = ExplosionMonitor(is_vercel=IS_VERCEL)
+if not IS_VERCEL:
+    explosion_monitor.start_background_watcher(client, interval_sec=20)
+
+
+class AlertsConfigRequest(BaseModel):
+    enabled: bool = Field(default=False)
+    ntfy_topic: str = Field(default="")
+    min_move_pct: float = Field(default=2.2, ge=1.0, le=15.0)
+    min_vol_ratio: float = Field(default=3.0, ge=1.5, le=20.0)
+    cooldown_minutes: int = Field(default=15, ge=3, le=120)
+
+
+class AlertTestRequest(BaseModel):
+    ntfy_topic: Optional[str] = None
 
 
 class BacktestRequest(BaseModel):
@@ -124,6 +140,35 @@ def get_news(limit: int = Query(default=12, ge=4, le=25)):
     news = intel_client.get_crypto_news(limit=limit)
     fng = intel_client.get_fear_and_greed()
     return {"fear_and_greed": fng, "news": news}
+
+
+@app.get("/api/explosions")
+def get_explosions():
+    """Devuelve explosiones (Dumps/Pumps rápidos en 1-5m) detectadas en todo Binance Futuros."""
+    data = explosion_monitor.poll_once(client, notify=not IS_VERCEL)
+    data["cloud_mode"] = IS_VERCEL
+    return data
+
+
+@app.post("/api/alerts/config")
+def save_alerts_config(req: AlertsConfigRequest):
+    cfg = explosion_monitor.save_config(req.model_dump())
+    return {"ok": True, "config": cfg, "cloud_mode": IS_VERCEL}
+
+
+@app.post("/api/alerts/test")
+def test_alert_push(req: AlertTestRequest):
+    topic = (req.ntfy_topic or explosion_monitor.get_config().get("ntfy_topic", "")).strip()
+    ok, msg = explosion_monitor.send_ntfy(
+        title="Binance Signal Lab: Alerta Conectada!",
+        message="Listo! Ya recibiras avisos instantaneos de caidas/subidas explosivas tipo PARTI directo en tu celular.",
+        topic=topic,
+        priority="high",
+        tags="zap,white_check_mark",
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"ok": True, "message": msg}
 
 
 @app.get("/api/symbols")

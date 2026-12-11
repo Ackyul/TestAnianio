@@ -153,6 +153,9 @@ function switchTab(tabName) {
     newsLoaded = true;
     loadNews();
   }
+  if (tabName === "explosions") {
+    loadExplosions();
+  }
 }
 
 function formatSignalForCopy(sig) {
@@ -705,6 +708,7 @@ function setupAutoRefresh() {
   if (enabled) {
     autoRefreshTimer = setInterval(() => {
       const bestVisible = document.getElementById("tab-best").classList.contains("active");
+      const explosionsVisible = document.getElementById("tab-explosions")?.classList.contains("active");
       const scannerVisible = document.getElementById("tab-scanner").classList.contains("active");
       const journalVisible = document.getElementById("tab-journal").classList.contains("active");
       if (bestVisible) {
@@ -712,6 +716,8 @@ function setupAutoRefresh() {
         if (!isBestScanning && Date.now() - lastBestScanFinishedAt >= 180000) {
           runBestSignals();
         }
+      } else if (explosionsVisible) {
+        loadExplosions();
       } else if (scannerVisible) {
         runScan();
       } else if (journalVisible) {
@@ -1755,6 +1761,159 @@ async function loadNews() {
   }
 }
 
+// ==================== TAB: EXPLOSIONES + ALERTAS CELULAR (ntfy) ====================
+let alertsConfigHydrated = false;
+
+async function loadExplosions() {
+  const grid = document.getElementById("explosionsGrid");
+  const pill = document.getElementById("explosionsCountPill");
+  const badge = document.getElementById("explosionsBadge");
+  const warmupEl = document.getElementById("explosionsWarmupInfo");
+  if (!grid) return;
+
+  try {
+    const resp = await fetch("/api/explosions");
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "Error cargando radar de explosiones");
+
+    if (!alertsConfigHydrated && data.config) {
+      alertsConfigHydrated = true;
+      const en = document.getElementById("alertEnabled");
+      const top = document.getElementById("alertTopic");
+      const mv = document.getElementById("alertMinMove");
+      const vl = document.getElementById("alertMinVol");
+      if (en) en.checked = Boolean(data.config.enabled);
+      if (top && data.config.ntfy_topic) top.value = data.config.ntfy_topic;
+      if (mv && data.config.min_move_pct) mv.value = String(data.config.min_move_pct);
+      if (vl && data.config.min_vol_ratio) vl.value = String(data.config.min_vol_ratio);
+    }
+
+    const events = data.events || [];
+    if (pill) pill.textContent = events.length;
+    if (badge) {
+      badge.textContent = events.length;
+      badge.classList.toggle("hidden", events.length === 0);
+    }
+    if (warmupEl) {
+      const ws = data.warmup_sec || 0;
+      warmupEl.textContent =
+        ws < 30
+          ? `Vigilando ${data.tracked_pairs || 522} pares · Calentando ventana de 5m (${ws}s)...`
+          : `Vigilando ${data.tracked_pairs || 522} pares en vivo · Ventana activa: ${Math.min(5, Math.max(1, Math.round(ws / 60)))}m`;
+    }
+
+    if (!events.length) {
+      grid.innerHTML = `
+        <div class="empty-state">
+          Sin dumps ni pumps violentos en los últimos 5 minutos.<br/>
+          <span class="muted">${data.cloud_mode ? "En modo nube Vercel las alertas 24/7 corren desde tu PC local (start.bat) para no gastar tu cuota gratis." : "El monitor sigue vigilando los 522 pares cada 20s en segundo plano y te avisará al celular al instante."}</span>
+        </div>`;
+      return;
+    }
+
+    grid.innerHTML = "";
+    events.forEach((ev) => {
+      const isDump = ev.direction === "DUMP";
+      const card = document.createElement("div");
+      card.className = `signal-card ${isDump ? "short" : "long"}`;
+      const minsTxt = ev.window_sec < 60 ? `${ev.window_sec}s` : `${(ev.window_sec / 60).toFixed(1)}m`;
+      card.innerHTML = `
+        <div class="sig-top">
+          <div>
+            <span class="sig-symbol">${ev.symbol}</span>
+            <span class="badge ${isDump ? "badge-short" : "badge-long"}" style="margin-left:6px;">
+              ${isDump ? "🔻 DUMP" : "🚀 PUMP"} ${ev.pct_move >= 0 ? "+" : ""}${ev.pct_move}%
+            </span>
+          </div>
+          <span class="score-ring">Vol ${ev.vol_ratio}x</span>
+        </div>
+        <div class="live-strip">
+          <span><strong>${ev.stage_label}</strong></span>
+          <span class="mono">Actual: <strong>${ev.price}</strong></span>
+        </div>
+        <div class="levels-grid">
+          <div class="level-item"><span>Ventana detectada</span><strong>en ${minsTxt}</strong></div>
+          <div class="level-item"><span>Vela actual 5m</span><strong>${ev.candle_5m_pct >= 0 ? "+" : ""}${ev.candle_5m_pct}%</strong></div>
+        </div>
+        <div class="sig-actions">
+          <button class="btn btn-primary btn-sm btn-open-5m">Ver Gráfico 5m</button>
+          <button class="btn btn-secondary btn-sm btn-open-15m">Ver Gráfico 15m</button>
+        </div>
+      `;
+      card.querySelector(".btn-open-5m").addEventListener("click", () => openSymbolInChart(ev.symbol, "5m"));
+      card.querySelector(".btn-open-15m").addEventListener("click", () => openSymbolInChart(ev.symbol, "15m"));
+      grid.appendChild(card);
+    });
+  } catch (err) {
+    grid.innerHTML = `<div class="empty-state">Error cargando explosiones: ${err.message}</div>`;
+  }
+}
+
+async function saveAlertsConfig() {
+  const statusEl = document.getElementById("alertStatusMsg");
+  const topic = (document.getElementById("alertTopic")?.value || "").trim();
+  const payload = {
+    enabled: Boolean(document.getElementById("alertEnabled")?.checked),
+    ntfy_topic: topic,
+    min_move_pct: parseFloat(document.getElementById("alertMinMove")?.value || "2.2"),
+    min_vol_ratio: parseFloat(document.getElementById("alertMinVol")?.value || "3.0"),
+    cooldown_minutes: 15,
+  };
+  try {
+    const resp = await fetch("/api/alerts/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "No se pudo guardar");
+    showToast("Configuración de alertas al celular guardada");
+    if (statusEl) {
+      statusEl.className = "text-green";
+      statusEl.textContent = payload.enabled
+        ? `✅ Alertas ACTIVAS en ntfy.sh/${topic}`
+        : "⏸️ Configuración guardada (alertas pausadas).";
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.className = "text-red";
+      statusEl.textContent = `❌ ${err.message}`;
+    }
+  }
+}
+
+async function testAlertPush() {
+  const statusEl = document.getElementById("alertStatusMsg");
+  const topic = (document.getElementById("alertTopic")?.value || "").trim();
+  if (!topic) {
+    if (statusEl) {
+      statusEl.className = "text-red";
+      statusEl.textContent = "❌ Primero escribe un Tema privado arriba (ej: binance-ackyul-8492).";
+    }
+    return;
+  }
+  await saveAlertsConfig();
+  try {
+    const resp = await fetch("/api/alerts/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ntfy_topic: topic }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || "No se pudo enviar la prueba");
+    showToast("🔔 Alerta de prueba enviada a tu celular");
+    if (statusEl) {
+      statusEl.className = "text-green";
+      statusEl.textContent = `🔔 ¡Enviada! Revisa la app ntfy en tu celular (${topic}).`;
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.className = "text-red";
+      statusEl.textContent = `❌ ${err.message}`;
+    }
+  }
+}
+
 // ==================== EVENT LISTENERS ====================
 document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -1799,6 +1958,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("btnRefreshJournal").addEventListener("click", loadJournal);
   document.getElementById("btnRefreshNews").addEventListener("click", loadNews);
+  document.getElementById("btnSaveAlerts")?.addEventListener("click", saveAlertsConfig);
+  document.getElementById("btnTestAlert")?.addEventListener("click", testAlertPush);
+  document.getElementById("btnRefreshExplosions")?.addEventListener("click", loadExplosions);
   document.getElementById("btnNewManualTrade").addEventListener("click", () => openSaveModal(null));
   document.getElementById("btnCloseModal").addEventListener("click", closeSaveModal);
   document.getElementById("btnCancelModal").addEventListener("click", closeSaveModal);

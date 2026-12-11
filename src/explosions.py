@@ -1,0 +1,272 @@
+"""
+Detector en tiempo real de Explosiones (Dumps/Pumps rápidos en 1-5 min)
+y envío gratuito de notificaciones Push al celular vía ntfy.sh (0 cuota Vercel).
+"""
+
+from __future__ import annotations
+
+from collections import deque
+import json
+from pathlib import Path
+import threading
+import time
+from typing import Deque, Dict, List, Optional, Tuple
+
+import requests
+
+from .binance_client import EXCLUDED_PREFIXES
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+CONFIG_PATH = DATA_DIR / "alerts_config.json"
+
+DEFAULT_CONFIG = {
+    "enabled": False,
+    "ntfy_topic": "",
+    "min_move_pct": 2.2,
+    "min_vol_ratio": 3.0,
+    "cooldown_minutes": 15,
+}
+
+
+class ExplosionMonitor:
+    def __init__(self, is_vercel: bool = False):
+        self.is_vercel = is_vercel
+        self._lock = threading.Lock()
+        # symbol -> deque of (timestamp_sec, price)
+        self._history: Dict[str, Deque[Tuple[float, float]]] = {}
+        self._last_alerts: Dict[str, float] = {}
+        self._latest_events: List[dict] = []
+        self._last_poll_ts: float = 0.0
+        self._config: dict = self._load_config()
+        self._bg_started = False
+
+    def _load_config(self) -> dict:
+        cfg = dict(DEFAULT_CONFIG)
+        if self.is_vercel:
+            return cfg
+        try:
+            if CONFIG_PATH.exists():
+                loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    cfg.update(loaded)
+        except Exception:
+            pass
+        return cfg
+
+    def get_config(self) -> dict:
+        with self._lock:
+            return dict(self._config)
+
+    def save_config(self, updates: dict) -> dict:
+        with self._lock:
+            for k in ("enabled", "ntfy_topic", "min_move_pct", "min_vol_ratio", "cooldown_minutes"):
+                if k in updates and updates[k] is not None:
+                    self._config[k] = updates[k]
+            self._config["ntfy_topic"] = str(self._config.get("ntfy_topic", "")).strip()
+            self._config["min_move_pct"] = max(1.0, min(15.0, float(self._config.get("min_move_pct", 2.2))))
+            self._config["min_vol_ratio"] = max(1.5, min(20.0, float(self._config.get("min_vol_ratio", 3.0))))
+            self._config["cooldown_minutes"] = max(3, min(120, int(self._config.get("cooldown_minutes", 15))))
+            cfg_copy = dict(self._config)
+
+        if not self.is_vercel:
+            try:
+                DATA_DIR.mkdir(parents=True, exist_ok=True)
+                CONFIG_PATH.write_text(json.dumps(cfg_copy, indent=2, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+        return cfg_copy
+
+    def send_ntfy(
+        self,
+        title: str,
+        message: str,
+        topic: Optional[str] = None,
+        priority: str = "high",
+        tags: str = "rotating_light",
+    ) -> Tuple[bool, str]:
+        target_topic = (topic if topic is not None else self._config.get("ntfy_topic", "")).strip()
+        if not target_topic:
+            return False, "Falta configurar tu tema privado de ntfy."
+        url = f"https://ntfy.sh/{target_topic}"
+        try:
+            resp = requests.post(
+                url,
+                data=message.encode("utf-8"),
+                headers={
+                    "Title": title.encode("ascii", "ignore").decode("ascii") or "Binance Signal Lab",
+                    "Priority": priority,
+                    "Tags": tags,
+                },
+                timeout=8,
+            )
+            if 200 <= resp.status_code < 300:
+                return True, f"Enviado correctamente a ntfy.sh/{target_topic}"
+            return False, f"ntfy HTTP {resp.status_code}: {resp.text[:120]}"
+        except Exception as exc:
+            return False, f"Error enviando a ntfy: {exc}"
+
+    def poll_once(self, client, notify: bool = True) -> dict:
+        """
+        Toma una foto de precios de TODOS los 522 pares de Binance Futuros en 1 sola llamada,
+        detecta movimientos bruscos en <= 5 min, valida volumen en 5m y envía alerta push si aplica.
+        """
+        now = time.time()
+        valid_futures = client.get_futures_symbols_set()
+        try:
+            raw_prices = client._request_json("/fapi/v1/ticker/price", "/api/v3/ticker/price", {})
+        except Exception:
+            raw_prices = []
+
+        price_map: Dict[str, float] = {}
+        if isinstance(raw_prices, list):
+            for row in raw_prices:
+                sym = str(row.get("symbol", ""))
+                if not sym.endswith("USDT") or "_" in sym or sym not in valid_futures:
+                    continue
+                if any(sym.startswith(p) for p in EXCLUDED_PREFIXES):
+                    continue
+                try:
+                    p = float(row.get("price", 0.0))
+                except (TypeError, ValueError):
+                    continue
+                if p > 0:
+                    price_map[sym] = p
+
+        cfg = self.get_config()
+        display_min_pct = max(1.5, float(cfg.get("min_move_pct", 2.2)) * 0.75)
+        alert_min_pct = float(cfg.get("min_move_pct", 2.2))
+        min_vol_ratio = float(cfg.get("min_vol_ratio", 3.0))
+        cooldown_sec = int(cfg.get("cooldown_minutes", 15)) * 60
+
+        movers: List[dict] = []
+        with self._lock:
+            for sym, price in price_map.items():
+                dq = self._history.get(sym)
+                if dq is None:
+                    dq = deque(maxlen=24)
+                    self._history[sym] = dq
+                dq.append((now, price))
+
+                # Eliminar muestras más viejas de 6 minutos
+                while dq and now - dq[0][0] > 360.0:
+                    dq.popleft()
+
+                if len(dq) >= 2:
+                    old_ts, old_price = dq[0]
+                    elapsed_s = max(1.0, now - old_ts)
+                    if old_price > 0 and elapsed_s >= 25.0:
+                        pct = (price - old_price) / old_price * 100.0
+                        if abs(pct) >= display_min_pct:
+                            movers.append(
+                                {
+                                    "symbol": sym,
+                                    "price": price,
+                                    "old_price": old_price,
+                                    "pct_move": round(pct, 2),
+                                    "window_sec": int(round(elapsed_s)),
+                                    "direction": "DUMP" if pct < 0 else "PUMP",
+                                }
+                            )
+
+        movers.sort(key=lambda x: abs(x["pct_move"]), reverse=True)
+        top_movers = movers[:12]
+
+        # Enriquecer los candidatos con volumen real de velas 5m para separar ruido de ballenas
+        enriched: List[dict] = []
+        for m in top_movers:
+            sym = m["symbol"]
+            vol_ratio = 1.0
+            candle_5m_pct = m["pct_move"]
+            try:
+                c5 = client.get_klines(sym, interval="5m", limit=20, ttl=15.0)
+                if len(c5) >= 10:
+                    vols = [c.volume for c in c5[:-1]]
+                    avg_v = sum(vols[-15:]) / max(1, len(vols[-15:]))
+                    cur_v = max(c5[-1].volume, c5[-2].volume)
+                    vol_ratio = round(cur_v / avg_v, 2) if avg_v > 0 else 1.0
+                    # También revisar el cambio de la última vela 5m
+                    c_last = c5[-1]
+                    if c_last.open > 0:
+                        candle_5m_pct = round((c_last.close - c_last.open) / c_last.open * 100.0, 2)
+            except Exception:
+                pass
+
+            abs_mv = max(abs(m["pct_move"]), abs(candle_5m_pct))
+            if abs_mv < 4.0:
+                stage = "ARRANQUE_TEMPRANO"
+                stage_label = "⚡ ARRANQUE TEMPRANO"
+            elif abs_mv < 7.5:
+                stage = "IMPULSO_FUERTE"
+                stage_label = "🔥 IMPULSO FUERTE"
+            else:
+                stage = "EXTENDIDA"
+                stage_label = "⚠️ EXTENDIDA (ESPERAR REBOTE)"
+
+            ev = {
+                "symbol": sym,
+                "direction": m["direction"],
+                "price": m["price"],
+                "pct_move": m["pct_move"],
+                "candle_5m_pct": candle_5m_pct,
+                "window_sec": m["window_sec"],
+                "vol_ratio": vol_ratio,
+                "stage": stage,
+                "stage_label": stage_label,
+                "detected_at": int(now * 1000),
+            }
+            enriched.append(ev)
+
+            # Enviar Push al celular si cumple umbral de alerta + volumen + cooldown
+            if (
+                notify
+                and cfg.get("enabled")
+                and cfg.get("ntfy_topic")
+                and abs(m["pct_move"]) >= alert_min_pct
+                and vol_ratio >= min_vol_ratio
+            ):
+                last_sent = self._last_alerts.get(sym, 0.0)
+                if now - last_sent >= cooldown_sec:
+                    self._last_alerts[sym] = now
+                    mins_txt = f"{max(1, round(m['window_sec'] / 60))}m"
+                    tag = "chart_with_downwards_trend" if m["direction"] == "DUMP" else "rocket"
+                    title = f"{m['direction']} EN VIVO: {sym} ({m['pct_move']:+.2f}% en {mins_txt})"
+                    body = (
+                        f"Precio actual: {m['price']}\n"
+                        f"Volumen 5m: {vol_ratio}x lo normal\n"
+                        f"Etapa: {stage_label}\n"
+                        f"Abre Binance o Signal Lab (5m) para confirmar entrada o primer rebote."
+                    )
+                    self.send_ntfy(title=title, message=body, priority="urgent" if abs_mv >= 3.5 else "high", tags=tag)
+
+        with self._lock:
+            self._latest_events = enriched
+            self._last_poll_ts = now
+            warmup_sec = 0
+            if self._history:
+                sample_dq = next(iter(self._history.values()))
+                if len(sample_dq) >= 2:
+                    warmup_sec = int(now - sample_dq[0][0])
+
+        return {
+            "tracked_pairs": len(price_map),
+            "warmup_sec": warmup_sec,
+            "events": enriched,
+            "last_poll_ts": int(now * 1000),
+            "config": cfg,
+        }
+
+    def start_background_watcher(self, client, interval_sec: int = 20) -> None:
+        if self.is_vercel or self._bg_started:
+            return
+        self._bg_started = True
+
+        def _loop():
+            while True:
+                try:
+                    self.poll_once(client, notify=True)
+                except Exception:
+                    pass
+                time.sleep(interval_sec)
+
+        t = threading.Thread(target=_loop, name="explosion-watcher", daemon=True)
+        t.start()

@@ -110,11 +110,18 @@ def serve_index():
 
 def _get_cached_btc_regime() -> dict:
     try:
+        b15 = client.get_klines("BTCUSDT", interval="15m", limit=10, ttl=20.0)
         b1h = client.get_klines("BTCUSDT", interval="1h", limit=120, ttl=60.0)
         b4h = client.get_klines("BTCUSDT", interval="4h", limit=120, ttl=120.0)
-        return get_btc_market_regime(b1h, b4h)
+        reg = get_btc_market_regime(b1h, b4h)
+        # Escudo de momentum inmediato 15m (evita abrir SHORT justo cuando BTC rebota fuerte o LONG cuando cae)
+        btc_15m_chg = 0.0
+        if len(b15) >= 4 and b15[-4].open > 0:
+            btc_15m_chg = round((b15[-1].close - b15[-4].open) / b15[-4].open * 100.0, 2)
+        reg["btc_15m_chg"] = btc_15m_chg
+        return reg
     except Exception:
-        return {"regime": "MIXED", "label_es": "Transición", "btc_price": 0.0, "allowed_alt_dir": "BOTH"}
+        return {"regime": "MIXED", "label_es": "Transición", "btc_price": 0.0, "allowed_alt_dir": "BOTH", "btc_15m_chg": 0.0}
 
 
 @app.get("/api/health")
@@ -144,8 +151,10 @@ def get_news(limit: int = Query(default=12, ge=4, le=25)):
 
 @app.get("/api/explosions")
 def get_explosions():
-    """Devuelve explosiones (Dumps/Pumps rápidos en 1-5m) detectadas en todo Binance Futuros."""
-    data = explosion_monitor.poll_once(client, notify=not IS_VERCEL)
+    """Devuelve explosiones (Dumps/Pumps rápidos en 1-5m) filtradas a favor de BTC."""
+    btc_reg = _get_cached_btc_regime()
+    allowed_dir = btc_reg.get("allowed_alt_dir", "BOTH")
+    data = explosion_monitor.poll_once(client, notify=not IS_VERCEL, allowed_dir=allowed_dir)
     data["cloud_mode"] = IS_VERCEL
     return data
 
@@ -218,8 +227,12 @@ def _scan_one(
         d["age_minutes"] = age_mins
         d["is_fresh"] = sig.signal_age_bars == 0 and age_mins <= bar_mins + 5
         tinfo = ticker_map.get(symbol, {})
+        vol_usdt = float(tinfo.get("volume_usdt", 0.0))
+        # Exigir liquidez real (>= $1.5M en 24h) para evitar monedas lentas y manipulables
+        if vol_usdt > 0 and vol_usdt < 1_500_000.0:
+            return None
         d["change_24h"] = tinfo.get("change_24h", 0.0)
-        d["volume_usdt"] = tinfo.get("volume_usdt", 0.0)
+        d["volume_usdt"] = vol_usdt
 
         # Calcular probabilidad histórica real de TP1 / TP2 / TP3 sobre ESTE mismo par
         if with_probs and sig.direction in ("LONG", "SHORT"):
@@ -428,8 +441,12 @@ def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optio
         d["age_minutes"] = age_mins
         d["is_fresh"] = sig.signal_age_bars == 0 and age_mins <= fresh_limit
         tinfo = ticker_map.get(symbol, {})
+        vol_usdt = float(tinfo.get("volume_usdt", 0.0))
+        # Exigir liquidez real (>= $1.5M en 24h) para evitar monedas lentas y manipulables
+        if vol_usdt > 0 and vol_usdt < 1_500_000.0:
+            return None
         d["change_24h"] = tinfo.get("change_24h", 0.0)
-        d["volume_usdt"] = tinfo.get("volume_usdt", 0.0)
+        d["volume_usdt"] = vol_usdt
 
         bt = run_backtest(
             symbol=symbol,
@@ -456,7 +473,13 @@ def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optio
         if pf < 1.75 or p_tp1 < 65.0:
             return None
 
-        # Plan automático de salida según continuación histórica a TP2
+        # Plan automático + Veredicto directo para operar sin tener que preguntar
+        is_top_gem = sig.score >= 85 and pf >= 2.0 and p_tp1 >= 70.0
+        verdict_label = (
+            "✅ APROBADA ÉLITE · Lista para entrar (35–45% margen)"
+            if is_top_gem
+            else "⚡ APROBADA · Entrar con margen moderado (25–30%)"
+        )
         action_plan = (
             "🎯 50% en TP1 + SL a entrada → buscar TP2"
             if p_tp2 >= 45.0
@@ -496,6 +519,7 @@ def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optio
             "eta_tp1_hours": round(h1, 2),
             "roi_per_hour": roi_per_hour,
             "is_fast": h1 <= 2.5,
+            "verdict_label": verdict_label,
             "action_plan": action_plan,
             "profit_factor": round(pf, 2),
             "sample_trades": n_tr,
@@ -730,6 +754,16 @@ def scan_market_batch(
                             continue
                         item["decoupled"] = True
                         item["confirmed_timeframes"] = [timeframe, "🚀 Fuerza Propia"]
+
+                # 1b. Escudo de momentum inmediato de BTC (15m): no abrir SHORT si BTC rebota >=+0.55%, ni LONG si cae <=-0.55%
+                btc_15m_chg = float(btc_regime.get("btc_15m_chg", 0.0))
+                if item["symbol"] != "BTCUSDT":
+                    if item["direction"] == "SHORT" and btc_15m_chg >= 0.55:
+                        blocked_btc += 1
+                        continue
+                    if item["direction"] == "LONG" and btc_15m_chg <= -0.55:
+                        blocked_btc += 1
+                        continue
 
                 # 2. Escudo Anti-Squeeze
                 if intel:

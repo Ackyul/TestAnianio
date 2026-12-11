@@ -490,6 +490,7 @@ function renderTierGrid(gridId, pillId, signals, isElite, isScanning = false) {
         <span>${statusLabel}</span>
         <span class="mono">Actual: <strong>${sig.current_price || sig.price}</strong></span>
       </div>
+      ${probs.verdict_label ? `<div class="live-strip" style="background:rgba(14,203,129,0.08); border-color:rgba(14,203,129,0.3); color:#0ecb81; font-size:12px;"><strong>${probs.verdict_label}</strong></div>` : ""}
 
       <div class="levels-grid">
         <div class="level-item">

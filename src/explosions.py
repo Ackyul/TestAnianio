@@ -347,7 +347,7 @@ class ExplosionMonitor:
         except Exception as exc:
             return False, f"Error enviando a ntfy: {exc}"
 
-    def poll_once(self, client, notify: bool = True) -> dict:
+    def poll_once(self, client, notify: bool = True, allowed_dir: str = "BOTH") -> dict:
         """
         Toma una foto de precios de TODOS los 522 pares de Binance Futuros en 1 sola llamada,
         detecta movimientos bruscos en <= 5 min, valida volumen en 5m y envía alerta push si aplica.
@@ -382,7 +382,7 @@ class ExplosionMonitor:
         if isinstance(raw_prices, list):
             for row in raw_prices:
                 sym = str(row.get("symbol", ""))
-                if not sym.endswith("USDT") or "_" in sym or sym not in valid_futures:
+                if not sym.endswith("USDT") or "_" in sym or not sym.isascii() or sym not in valid_futures:
                     continue
                 if any(sym.startswith(p) for p in EXCLUDED_PREFIXES):
                     continue
@@ -473,9 +473,26 @@ class ExplosionMonitor:
                 continue
 
             levels = compute_explosion_levels(m["price"], m["direction"], c5)
+            # Solo permitir rebotes a favor de BTC (los SHORT tras PUMP en BTC bajista fueron 3/3 hoy)
+            if allowed_dir in ("LONG", "SHORT") and levels["trade_dir"] != allowed_dir:
+                filtered_out += 1
+                continue
             probs = compute_explosion_probabilities(c5, sym)
             # Auto-ignorar monedas donde el rebote histórico falla (<55% TP1 con >=3 eventos)
             if probs.get("sample_events", 0) >= 3 and probs.get("tp1_pct", 0) < 55:
+                filtered_out += 1
+                continue
+
+            # Solo mostrar rebotes de alta calidad (Score >= 80)
+            exp_score = compute_explosion_score(
+                vol_ratio=vol_ratio,
+                abs_mv=abs_mv,
+                probs=probs,
+                c5=c5,
+                trade_dir=levels["trade_dir"],
+                counter_wick_ratio=counter_wick_ratio,
+            )
+            if exp_score < 80:
                 filtered_out += 1
                 continue
 
@@ -484,14 +501,6 @@ class ExplosionMonitor:
                 f"🎯 REBOTE LONG (tras DUMP {m['pct_move']:+.1f}%)"
                 if levels["trade_dir"] == "LONG"
                 else f"🎯 REBOTE SHORT (tras PUMP {m['pct_move']:+.1f}%)"
-            )
-            exp_score = compute_explosion_score(
-                vol_ratio=vol_ratio,
-                abs_mv=abs_mv,
-                probs=probs,
-                c5=c5,
-                trade_dir=levels["trade_dir"],
-                counter_wick_ratio=counter_wick_ratio,
             )
             ev = {
                 "symbol": sym,

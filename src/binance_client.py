@@ -503,7 +503,7 @@ class BinanceClient:
         if cached is None:
             try:
                 data = self._request_json(
-                    "/fapi/v1/ticker/price", "/api/v3/ticker/price", {}
+                    "/fapi/v1/ticker/price", "/api/v3/ticker/price", {}, prefer_vision=False
                 )
                 price_map = {}
                 if isinstance(data, list):

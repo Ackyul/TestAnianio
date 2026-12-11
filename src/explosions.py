@@ -371,7 +371,10 @@ class ExplosionMonitor:
 
         valid_futures = client.get_futures_symbols_set()
         try:
-            raw_prices = client._request_json("/fapi/v1/ticker/price", "/api/v3/ticker/price", {})
+            # 1 sola llamada liviana (peso 2/2400) a Futuros real para tener precios exactos de Futuros (no Spot)
+            raw_prices = client._request_json(
+                "/fapi/v1/ticker/price", "/api/v3/ticker/price", {}, prefer_vision=False
+            )
         except Exception:
             raw_prices = []
 

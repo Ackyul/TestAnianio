@@ -1813,35 +1813,71 @@ async function loadExplosions() {
 
     grid.innerHTML = "";
     events.forEach((ev) => {
-      const isDump = ev.direction === "DUMP";
+      const isLong = ev.direction === "LONG" || ev.explosion_type === "PUMP";
       const card = document.createElement("div");
-      card.className = `signal-card ${isDump ? "short" : "long"}`;
+      card.className = `signal-card ${isLong ? "long" : "short"}`;
       const minsTxt = ev.window_sec < 60 ? `${ev.window_sec}s` : `${(ev.window_sec / 60).toFixed(1)}m`;
+      const sigForActions = {
+        ...ev,
+        direction: isLong ? "LONG" : "SHORT",
+        timeframe: "5m",
+        htf_timeframe: "30m",
+        htf_trend: isLong ? "PUMP 5m" : "DUMP 5m",
+        score: ev.vol_ratio >= 4 ? 90 : 82,
+      };
       card.innerHTML = `
         <div class="sig-top">
           <div>
             <span class="sig-symbol">${ev.symbol}</span>
-            <span class="badge ${isDump ? "badge-short" : "badge-long"}" style="margin-left:6px;">
-              ${isDump ? "🔻 DUMP" : "🚀 PUMP"} ${ev.pct_move >= 0 ? "+" : ""}${ev.pct_move}%
+            <span class="tf-tag">5m</span>
+            <span class="badge ${isLong ? "badge-long" : "badge-short"}" style="margin-left:6px;">
+              ${isLong ? "LONG" : "SHORT"} (${ev.pct_move >= 0 ? "+" : ""}${ev.pct_move}% en ${minsTxt})
             </span>
           </div>
           <span class="score-ring">Vol ${ev.vol_ratio}x</span>
         </div>
+
         <div class="live-strip">
           <span><strong>${ev.stage_label}</strong></span>
           <span class="mono">Actual: <strong>${ev.price}</strong></span>
         </div>
+
         <div class="levels-grid">
-          <div class="level-item"><span>Ventana detectada</span><strong>en ${minsTxt}</strong></div>
-          <div class="level-item"><span>Vela actual 5m</span><strong>${ev.candle_5m_pct >= 0 ? "+" : ""}${ev.candle_5m_pct}%</strong></div>
+          <div class="level-item">
+            <span>Zona de Entrada</span>
+            <strong>${ev.entry_low} - ${ev.entry_high}</strong>
+          </div>
+          <div class="level-item">
+            <span>Stop Loss (-${ev.risk_pct}%)</span>
+            <strong class="text-red">${ev.stop_loss}</strong>
+          </div>
+          <div class="level-item">
+            <span>TP1 (40% + SL a BE)</span>
+            <strong class="text-green">${ev.tp1}</strong>
+          </div>
+          <div class="level-item">
+            <span>TP2 (35%)</span>
+            <strong class="text-green">${ev.tp2}</strong>
+          </div>
+          <div class="level-item">
+            <span>TP3 (25%)</span>
+            <strong class="text-yellow">${ev.tp3}</strong>
+          </div>
+          <div class="level-item">
+            <span>Apalanc. Seguro</span>
+            <strong>${ev.suggested_leverage}x (Máx ${ev.max_safe_leverage}x)</strong>
+          </div>
         </div>
+
         <div class="sig-actions">
-          <button class="btn btn-primary btn-sm btn-open-5m">Ver Gráfico 5m</button>
-          <button class="btn btn-secondary btn-sm btn-open-15m">Ver Gráfico 15m</button>
+          <button class="btn btn-secondary btn-sm btn-open-5m">Gráfico 5m</button>
+          <button class="btn btn-success btn-sm btn-save-exp">📌 Guardar</button>
+          <button class="btn btn-primary btn-sm btn-copy-exp">Copiar</button>
         </div>
       `;
       card.querySelector(".btn-open-5m").addEventListener("click", () => openSymbolInChart(ev.symbol, "5m"));
-      card.querySelector(".btn-open-15m").addEventListener("click", () => openSymbolInChart(ev.symbol, "15m"));
+      card.querySelector(".btn-save-exp").addEventListener("click", () => openSaveModal(sigForActions));
+      card.querySelector(".btn-copy-exp").addEventListener("click", () => copySignal(sigForActions));
       grid.appendChild(card);
     });
   } catch (err) {

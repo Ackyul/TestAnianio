@@ -28,6 +28,72 @@ DEFAULT_CONFIG = {
 }
 
 
+def _price_decimals(ref_price: float) -> int:
+    if ref_price >= 1000:
+        return 2
+    if ref_price >= 10:
+        return 3
+    if ref_price >= 1:
+        return 4
+    if ref_price >= 0.05:
+        return 5
+    return 6
+
+
+def compute_explosion_levels(price: float, direction: str, c5: list) -> dict:
+    """Calcula Zona de Entrada, Stop Loss, TP1/TP2/TP3 y apalancamiento seguro para una explosión 5m."""
+    dec = _price_decimals(price)
+    atr = price * 0.012
+    if len(c5) >= 10:
+        trs = []
+        for idx in range(1, len(c5)):
+            h, l, pc = c5[idx].high, c5[idx].low, c5[idx - 1].close
+            trs.append(max(h - l, abs(h - pc), abs(l - pc)))
+        if trs:
+            atr = sum(trs[-14:]) / min(14, len(trs))
+
+    # Riesgo entre 0.8% y 3.2% basado en ATR real de 5m
+    risk_dist = max(price * 0.008, min(price * 0.032, atr * 1.65))
+    band = max(price * 0.001, atr * 0.22)
+    trade_dir = "SHORT" if direction == "DUMP" else "LONG"
+
+    if trade_dir == "LONG":
+        entry_low = round(price - band, dec)
+        entry_high = round(price + band * 0.4, dec)
+        stop_loss = round(price - risk_dist, dec)
+        tp1 = round(price + risk_dist * 1.2, dec)
+        tp2 = round(price + risk_dist * 2.2, dec)
+        tp3 = round(price + risk_dist * 3.5, dec)
+    else:
+        entry_low = round(price - band * 0.4, dec)
+        entry_high = round(price + band, dec)
+        stop_loss = round(price + risk_dist, dec)
+        tp1 = round(price - risk_dist * 1.2, dec)
+        tp2 = round(price - risk_dist * 2.2, dec)
+        tp3 = round(price - risk_dist * 3.5, dec)
+
+    risk_pct = round(risk_dist / price * 100.0, 2) if price > 0 else 1.5
+    max_safe = max(2, min(30, int(55.0 / max(risk_pct, 0.5))))
+    suggested = max(2, min(10, int(14.0 / max(risk_pct, 0.5))))
+
+    return {
+        "trade_dir": trade_dir,
+        "timeframe": "5m",
+        "entry_low": entry_low,
+        "entry_high": entry_high,
+        "stop_loss": stop_loss,
+        "tp1": tp1,
+        "tp2": tp2,
+        "tp3": tp3,
+        "risk_pct": risk_pct,
+        "rr_tp1": 1.2,
+        "rr_tp2": 2.2,
+        "rr_tp3": 3.5,
+        "suggested_leverage": suggested,
+        "max_safe_leverage": max_safe,
+    }
+
+
 class ExplosionMonitor:
     def __init__(self, is_vercel: bool = False):
         self.is_vercel = is_vercel
@@ -171,12 +237,13 @@ class ExplosionMonitor:
         movers.sort(key=lambda x: abs(x["pct_move"]), reverse=True)
         top_movers = movers[:12]
 
-        # Enriquecer los candidatos con volumen real de velas 5m para separar ruido de ballenas
+        # Enriquecer los candidatos con volumen real de velas 5m + niveles completos de entrada/SL/TP1-3
         enriched: List[dict] = []
         for m in top_movers:
             sym = m["symbol"]
             vol_ratio = 1.0
             candle_5m_pct = m["pct_move"]
+            c5 = []
             try:
                 c5 = client.get_klines(sym, interval="5m", limit=20, ttl=15.0)
                 if len(c5) >= 10:
@@ -184,7 +251,6 @@ class ExplosionMonitor:
                     avg_v = sum(vols[-15:]) / max(1, len(vols[-15:]))
                     cur_v = max(c5[-1].volume, c5[-2].volume)
                     vol_ratio = round(cur_v / avg_v, 2) if avg_v > 0 else 1.0
-                    # También revisar el cambio de la última vela 5m
                     c_last = c5[-1]
                     if c_last.open > 0:
                         candle_5m_pct = round((c_last.close - c_last.open) / c_last.open * 100.0, 2)
@@ -202,10 +268,13 @@ class ExplosionMonitor:
                 stage = "EXTENDIDA"
                 stage_label = "⚠️ EXTENDIDA (ESPERAR REBOTE)"
 
+            levels = compute_explosion_levels(m["price"], m["direction"], c5)
             ev = {
                 "symbol": sym,
-                "direction": m["direction"],
+                "direction": levels["trade_dir"],
+                "explosion_type": m["direction"],
                 "price": m["price"],
+                "current_price": m["price"],
                 "pct_move": m["pct_move"],
                 "candle_5m_pct": candle_5m_pct,
                 "window_sec": m["window_sec"],
@@ -213,10 +282,11 @@ class ExplosionMonitor:
                 "stage": stage,
                 "stage_label": stage_label,
                 "detected_at": int(now * 1000),
+                **levels,
             }
             enriched.append(ev)
 
-            # Enviar Push al celular si cumple umbral de alerta + volumen + cooldown
+            # Enviar Push al celular con Entrada, SL, TP1, TP2, TP3 completos
             if (
                 notify
                 and cfg.get("enabled")
@@ -229,12 +299,13 @@ class ExplosionMonitor:
                     self._last_alerts[sym] = now
                     mins_txt = f"{max(1, round(m['window_sec'] / 60))}m"
                     tag = "chart_with_downwards_trend" if m["direction"] == "DUMP" else "rocket"
-                    title = f"{m['direction']} EN VIVO: {sym} ({m['pct_move']:+.2f}% en {mins_txt})"
+                    title = f"{levels['trade_dir']} {sym} ({m['pct_move']:+.2f}% en {mins_txt} | Vol {vol_ratio}x)"
                     body = (
-                        f"Precio actual: {m['price']}\n"
-                        f"Volumen 5m: {vol_ratio}x lo normal\n"
-                        f"Etapa: {stage_label}\n"
-                        f"Abre Binance o Signal Lab (5m) para confirmar entrada o primer rebote."
+                        f"Entrada: {levels['entry_low']} - {levels['entry_high']} (Actual: {m['price']})\n"
+                        f"Stop Loss (-{levels['risk_pct']}%): {levels['stop_loss']}\n"
+                        f"TP1 (40% + BE): {levels['tp1']}\n"
+                        f"TP2 (35%): {levels['tp2']} | TP3 (25%): {levels['tp3']}\n"
+                        f"Apalanc. Seguro: {levels['suggested_leverage']}x (Max {levels['max_safe_leverage']}x) | {stage_label}"
                     )
                     self.send_ntfy(title=title, message=body, priority="urgent" if abs_mv >= 3.5 else "high", tags=tag)
 

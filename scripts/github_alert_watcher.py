@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src.binance_client import BinanceClient  # noqa: E402
+from src.explosions import compute_explosion_levels  # noqa: E402
 
 
 def send_ntfy(topic: str, title: str, message: str, priority: str = "high", tags: str = "rotating_light") -> bool:
@@ -79,6 +80,7 @@ def inspect_symbol(client: BinanceClient, pair: dict, min_move_pct: float, min_v
         else:
             stage = "EXTENDIDA (ESPERAR REBOTE)"
 
+        levels = compute_explosion_levels(c_live.close, direction, c5)
         return {
             "symbol": sym,
             "direction": direction,
@@ -87,6 +89,7 @@ def inspect_symbol(client: BinanceClient, pair: dict, min_move_pct: float, min_v
             "vol_ratio": round(vol_ratio, 1),
             "stage": stage,
             "volume_m": round(pair.get("volume_usdt", 0.0) / 1_000_000.0, 1),
+            **levels,
         }
     except Exception:
         return None
@@ -138,15 +141,16 @@ def main() -> int:
         )
         return 0
 
-    # Enviar hasta 3 alertas individuales de las explosiones más fuertes
+    # Enviar hasta 3 alertas individuales con Entrada, SL, TP1, TP2 y TP3 completos
     for h in hits[:3]:
         tag = "chart_with_downwards_trend" if h["direction"] == "DUMP" else "rocket"
-        title = f"{h['direction']} 5m: {h['symbol']} ({h['pct_move']:+.2f}%)"
+        title = f"{h['trade_dir']} 5m: {h['symbol']} ({h['pct_move']:+.2f}% | Vol {h['vol_ratio']}x)"
         body = (
-            f"Precio actual: {h['price']}\n"
-            f"Volumen 5m: {h['vol_ratio']}x lo normal (Vol 24h: ${h['volume_m']}M)\n"
-            f"Etapa: {h['stage']}\n"
-            f"Abre Binance o https://test-anianio.vercel.app en 5m para revisar."
+            f"Entrada: {h['entry_low']} - {h['entry_high']} (Actual: {h['price']})\n"
+            f"Stop Loss (-{h['risk_pct']}%): {h['stop_loss']}\n"
+            f"TP1 (40% + BE): {h['tp1']}\n"
+            f"TP2 (35%): {h['tp2']} | TP3 (25%): {h['tp3']}\n"
+            f"Apalanc. Seguro: {h['suggested_leverage']}x (Max {h['max_safe_leverage']}x) | {h['stage']} | Vol 24h: ${h['volume_m']}M"
         )
         send_ntfy(
             topic=topic,

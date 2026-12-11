@@ -144,7 +144,7 @@ class BinanceClient:
         futures_path: str,
         spot_path: str,
         params: dict,
-        prefer_vision: bool = False,
+        prefer_vision: bool = True,
     ) -> object:
         last_err: Optional[Exception] = None
 

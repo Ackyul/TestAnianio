@@ -66,6 +66,14 @@
               <option value="both">🌐 15m + 1h (Rápidas + Precisión)</option>
             </select>
           </div>
+          <label class="toggle-label" title="Ordena primero las señales con mayor ganancia esperada por hora (TP1 rápido + alto acierto)">
+            <input type="checkbox" id="bestMaxSpeed" checked />
+            <span>🚀 Maximizar %/hora</span>
+          </label>
+          <label class="toggle-label" title="Oculta señales lentas (TP1 > 2.5h) para enfocarte solo en cobros rápidos">
+            <input type="checkbox" id="bestOnlyFast" />
+            <span>⚡ Solo rápidas (≤2.5h)</span>
+          </label>
           <div class="stat-chip"><span>Trampas Bloq.</span><strong id="blockedSqueezeStat" class="text-yellow">0</strong></div>
           <button id="btnScanBest" class="btn btn-primary">Escanear Todo</button>
           <button id="btnScanMoreCloud" class="btn btn-secondary hidden">+25 Más</button>
@@ -601,6 +609,6 @@
 
   <datalist id="futuresSymbolsList"></datalist>
 
-  <script src="/static/app.js?v=31"></script>
+  <script src="/static/app.js?v=32"></script>
 </body>
 </html>

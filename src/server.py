@@ -445,6 +445,18 @@ def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optio
                 return f"~{round(hours)}h"
             return f"~{round(hours / 24.0, 1)}d"
 
+        # Calcular velocidad de ganancia esperada (% ROI por hora al apalancamiento seguro)
+        ev_r = (
+            0.40 * (p_tp1 / 100.0) * d.get("rr_tp1", 1.0)
+            + 0.35 * (p_tp2 / 100.0) * d.get("rr_tp2", 2.0)
+            + 0.25 * (p_tp3 / 100.0) * d.get("rr_tp3", 3.2)
+            - (1.0 - p_tp1 / 100.0) * 1.0
+        )
+        safe_lev = float(d.get("suggested_leverage", 5))
+        risk_pct = float(d.get("risk_pct", 1.5))
+        exp_roi_pct = max(0.0, ev_r * risk_pct * safe_lev)
+        roi_per_hour = round(exp_roi_pct / max(h1, 0.25), 1)
+
         d["probabilities"] = {
             "tp1_pct": round(p_tp1),
             "tp2_pct": round(p_tp2),
@@ -452,6 +464,9 @@ def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optio
             "eta_tp1": _fmt_eta(h1),
             "eta_tp2": _fmt_eta(h2),
             "eta_tp3": _fmt_eta(h3),
+            "eta_tp1_hours": round(h1, 2),
+            "roi_per_hour": roi_per_hour,
+            "is_fast": h1 <= 2.5,
             "profit_factor": round(pf, 2),
             "sample_trades": n_tr,
             "source": source_lbl,

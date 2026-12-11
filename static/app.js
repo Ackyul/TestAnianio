@@ -202,7 +202,21 @@ function stopBestSignalsScan() {
 }
 
 function sortBestList(arr) {
-  return arr.sort((a, b) => {
+  const maxSpeed = Boolean(document.getElementById("bestMaxSpeed")?.checked);
+  const onlyFast = Boolean(document.getElementById("bestOnlyFast")?.checked);
+  let filtered = arr;
+  if (onlyFast) {
+    filtered = arr.filter((s) => {
+      const h = s.probabilities?.eta_tp1_hours;
+      return h === undefined || h <= 2.5;
+    });
+  }
+  return filtered.sort((a, b) => {
+    if (maxSpeed) {
+      const ra = a.probabilities?.roi_per_hour ?? 0;
+      const rb = b.probabilities?.roi_per_hour ?? 0;
+      if (rb !== ra) return rb - ra;
+    }
     const fa = a.is_fresh ? 0 : 1;
     const fb = b.is_fresh ? 0 : 1;
     if (fa !== fb) return fa - fb;
@@ -447,6 +461,11 @@ function renderTierGrid(gridId, pillId, signals, isElite, isScanning = false) {
     const e2 = probs.eta_tp2 || "~12h";
     const e3 = probs.eta_tp3 || "~1d";
     const pSrc = probs.source ? `${probs.source} · PF ${probs.profit_factor}` : "Base estadística";
+    const rph = probs.roi_per_hour;
+    const speedTag =
+      rph !== undefined && rph > 0
+        ? `<span class="tf-tag" style="color:#f0b90b; border-color:rgba(240,185,11,0.4);">⚡ +${rph}%/h</span>`
+        : "";
     const maxSafe = sig.max_safe_leverage || Math.max(2, Math.min(50, Math.floor(55 / Math.max(sig.risk_pct || 1.5, 0.5))));
     const mins = sig.age_minutes || 1;
     const ageFmt = mins < 60 ? `hace ${mins}m` : `hace ${(mins / 60).toFixed(1)}h`;
@@ -459,6 +478,7 @@ function renderTierGrid(gridId, pillId, signals, isElite, isScanning = false) {
         <div>
           <span class="sig-symbol">${sig.symbol}</span>
           <span class="tf-tag">${tfs.join("+")}</span>
+          ${speedTag}
           <span class="badge ${isLong ? "badge-long" : "badge-short"}" style="margin-left:6px;">
             ${sig.direction}
           </span>
@@ -1980,6 +2000,11 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btnStopBestScan")?.addEventListener("click", stopBestSignalsScan);
   document.getElementById("bestMode")?.addEventListener("change", runBestSignals);
   document.getElementById("bestTf")?.addEventListener("change", runBestSignals);
+  ["bestMaxSpeed", "bestOnlyFast"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", () => {
+      if (cloudScanState) renderBestStateUI(cloudScanState, document.getElementById("bestTf")?.value || "15m", !isBestScanning);
+    });
+  });
   document.getElementById("btnScanNow").addEventListener("click", runScan);
   document.getElementById("autoRefreshToggle").addEventListener("change", setupAutoRefresh);
 

@@ -1839,10 +1839,10 @@ async function loadExplosions() {
         <div class="sig-top">
           <div>
             <span class="sig-symbol">${ev.symbol}</span>
-            <span class="tf-tag">5m</span>
+            <span class="tf-tag">5m Rebote</span>
             <span class="tf-tag">Vol ${ev.vol_ratio}x</span>
             <span class="badge ${isLong ? "badge-long" : "badge-short"}" style="margin-left:6px;">
-              ${isLong ? "LONG" : "SHORT"} (${ev.pct_move >= 0 ? "+" : ""}${ev.pct_move}% en ${minsTxt})
+              ${isLong ? "LONG" : "SHORT"} (${ev.explosion_type || "SPIKE"} ${ev.pct_move >= 0 ? "+" : ""}${ev.pct_move}%)
             </span>
           </div>
           <span class="score-ring">${expScore >= 80 ? "⭐ " : ""}${expScore}/100</span>

@@ -344,6 +344,22 @@ class ExplosionMonitor:
         detecta movimientos bruscos en <= 5 min, valida volumen en 5m y envía alerta push si aplica.
         """
         now = time.time()
+        # Protección anti-duplicado: nunca consultar Binance más de 1 vez cada 25s
+        with self._lock:
+            if self._last_poll_ts > 0 and (now - self._last_poll_ts) < 25.0:
+                warmup_sec = 0
+                if self._history:
+                    sample_dq = next(iter(self._history.values()))
+                    if len(sample_dq) >= 2:
+                        warmup_sec = int(now - sample_dq[0][0])
+                return {
+                    "tracked_pairs": len(self._history),
+                    "warmup_sec": warmup_sec,
+                    "events": list(self._latest_events),
+                    "last_poll_ts": int(self._last_poll_ts * 1000),
+                    "config": dict(self._config),
+                }
+
         valid_futures = client.get_futures_symbols_set()
         try:
             raw_prices = client._request_json("/fapi/v1/ticker/price", "/api/v3/ticker/price", {})
@@ -573,7 +589,10 @@ class ExplosionMonitor:
         def _loop():
             while True:
                 try:
-                    self.poll_once(client, notify=True)
+                    # Solo vigilar en segundo plano si el usuario activó alertas al celular (ntfy)
+                    cfg = self.get_config()
+                    if cfg.get("enabled") and cfg.get("ntfy_topic"):
+                        self.poll_once(client, notify=True)
                 except Exception:
                     pass
                 time.sleep(interval_sec)

@@ -401,7 +401,28 @@ def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optio
             return None
 
         d = sig.to_dict()
-        d["current_price"] = ltf_candles[-1].close
+        cur_p = ltf_candles[-1].close
+        d["current_price"] = cur_p
+
+        # 1. Auto-filtro estricto de riesgo: descartar SL demasiado ancho (> 2.8%)
+        risk_pct = float(d.get("risk_pct", 1.5))
+        if risk_pct > 2.8:
+            return None
+
+        # 2. Auto-filtro de precio vivo: descartar si ya se pegó al SL (>=60%) o si ya escapó hacia TP1 (>=45%)
+        entry_ref = (sig.entry_low + sig.entry_high) / 2.0
+        sl_dist = abs(entry_ref - sig.stop_loss)
+        tp1_dist = abs(sig.tp1 - entry_ref)
+        if sl_dist > 0 and tp1_dist > 0:
+            if sig.direction == "LONG":
+                adv_sl = (entry_ref - cur_p) / sl_dist
+                adv_tp1 = (cur_p - entry_ref) / tp1_dist
+            else:
+                adv_sl = (cur_p - entry_ref) / sl_dist
+                adv_tp1 = (entry_ref - cur_p) / tp1_dist
+            if adv_sl >= 0.60 or adv_tp1 >= 0.45:
+                return None
+
         trigger_close_ms = sig.timestamp + tf_ms
         age_mins = max(1, int((time.time() * 1000 - trigger_close_ms) / 60000))
         d["age_minutes"] = age_mins
@@ -421,18 +442,26 @@ def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optio
         )
         s = bt.get("summary", {})
         n_tr = int(s.get("total_trades", 0))
-        if n_tr >= 3:
-            p_tp1 = float(s.get("tp1_rate_pct", 55.0))
-            p_tp2 = float(s.get("tp2_rate_pct", 38.0))
-            p_tp3 = float(s.get("tp3_rate_pct", 22.0))
-            pf = float(s.get("profit_factor", 1.2))
-            source_lbl = f"Histórico {symbol} ({n_tr} ops)"
-        else:
-            p_tp1, p_tp2, p_tp3, pf = (61.0, 47.0, 27.0, 2.2) if sig.score >= 90 else (56.0, 40.0, 23.0, 1.7)
-            source_lbl = "Base estadística global"
-
-        if n_tr >= 3 and (pf < 1.35 or p_tp1 < 50.0):
+        # 3. Exigir histórico real propio de esta moneda (>= 3 ops) — fuera "Base estadística global"
+        if n_tr < 3:
             return None
+
+        p_tp1 = float(s.get("tp1_rate_pct", 55.0))
+        p_tp2 = float(s.get("tp2_rate_pct", 38.0))
+        p_tp3 = float(s.get("tp3_rate_pct", 22.0))
+        pf = float(s.get("profit_factor", 1.2))
+        source_lbl = f"Histórico {symbol} ({n_tr} ops)"
+
+        # 4. Filtro PRO automático ("Solo las Buenas"): exigir PF >= 1.75 y Prob. TP1 >= 65%
+        if pf < 1.75 or p_tp1 < 65.0:
+            return None
+
+        # Plan automático de salida según continuación histórica a TP2
+        action_plan = (
+            "🎯 50% en TP1 + SL a entrada → buscar TP2"
+            if p_tp2 >= 45.0
+            else "🎯 Cobra 100% directo en TP1"
+        )
 
         h1 = float(s.get("avg_hours_tp1") or def_h1)
         h2 = max(float(s.get("avg_hours_tp2") or def_h2), h1 * 1.45)
@@ -467,6 +496,7 @@ def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optio
             "eta_tp1_hours": round(h1, 2),
             "roi_per_hour": roi_per_hour,
             "is_fast": h1 <= 2.5,
+            "action_plan": action_plan,
             "profit_factor": round(pf, 2),
             "sample_trades": n_tr,
             "source": source_lbl,

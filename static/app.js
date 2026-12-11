@@ -523,7 +523,7 @@ function renderTierGrid(gridId, pillId, signals, isElite, isScanning = false) {
         <div class="prob-cell"><span>Prob. TP2</span><strong class="text-green">${p2}%</strong><span class="muted">⏱️ ${e2}</span></div>
         <div class="prob-cell"><span>Prob. TP3</span><strong class="text-yellow">${p3}%</strong><span class="muted">⏱️ ${e3}</span></div>
       </div>
-      <div class="prob-source">${pSrc}</div>
+      <div class="prob-source">${probs.action_plan ? `<strong style="color:#f0b90b;">${probs.action_plan}</strong> · ` : ""}${pSrc}</div>
 
       <div class="sig-actions">
         <a class="btn btn-primary btn-sm" href="https://www.binance.com/es/futures/${sig.symbol}" target="_blank" rel="noopener noreferrer">Binance ↗</a>
@@ -653,7 +653,7 @@ function renderActiveSignals(signals) {
         <div class="prob-cell"><span>Prob. TP2</span><strong class="text-green">${p2}%</strong><span class="muted">⏱️ ${e2}</span></div>
         <div class="prob-cell"><span>Prob. TP3</span><strong class="text-yellow">${p3}%</strong><span class="muted">⏱️ ${e3}</span></div>
       </div>
-      <div class="prob-source">${pSrc}</div>
+      <div class="prob-source">${probs.action_plan ? `<strong style="color:#f0b90b;">${probs.action_plan}</strong> · ` : ""}${pSrc}</div>
 
       <ul class="confluences">${reasonsHtml}</ul>
       ${buildIntelHtml(sig, sig.intel)}

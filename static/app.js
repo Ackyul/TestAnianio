@@ -1824,10 +1824,13 @@ async function loadExplosions() {
     }
 
     if (!events.length) {
+      const pauseMsg = data.paused_reason
+        ? `🛡️ ${data.paused_reason}`
+        : `Sin dumps ni pumps válidos a favor de BTC en los últimos 5 minutos.`;
       grid.innerHTML = `
         <div class="empty-state">
-          Sin dumps ni pumps violentos en los últimos 5 minutos.<br/>
-          <span class="muted">${data.cloud_mode ? "En modo nube Vercel las alertas 24/7 corren desde tu PC local (start.bat) para no gastar tu cuota gratis." : "El monitor sigue vigilando los 522 pares cada 20s en segundo plano y te avisará al celular al instante."}</span>
+          ${pauseMsg}<br/>
+          <span class="muted">${data.cloud_mode ? "En modo nube Vercel las alertas 24/7 corren desde GitHub Actions para no gastar tu cuota gratis." : "El monitor sigue vigilando en vivo (vía MEXC, 0% límite de IP de Binance) y solo mostrará entradas seguras a favor de BTC."}</span>
         </div>`;
       return;
     }

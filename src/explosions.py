@@ -498,8 +498,9 @@ class ExplosionMonitor:
                 continue
 
             levels = compute_explosion_levels(m["price"], m["direction"], c5)
-            # Solo permitir rebotes a favor de BTC (los SHORT tras PUMP en BTC bajista fueron 3/3 hoy)
-            if allowed_dir in ("LONG", "SHORT") and levels["trade_dir"] != allowed_dir:
+            # Solo permitir explosiones cuando BTC tiene tendencia clara (BAJISTA -> solo SHORT, ALCISTA -> solo LONG).
+            # En BTC MIXTO se bloquean automáticamente para evitar trampas tipo BAN/DOOD.
+            if allowed_dir not in ("LONG", "SHORT") or levels["trade_dir"] != allowed_dir:
                 filtered_out += 1
                 continue
             probs = compute_explosion_probabilities(c5, sym)

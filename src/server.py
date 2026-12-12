@@ -151,10 +151,13 @@ def get_news(limit: int = Query(default=12, ge=4, le=25)):
 
 @app.get("/api/explosions")
 def get_explosions():
-    """Devuelve explosiones (Dumps/Pumps rápidos en 1-5m) filtradas a favor de BTC."""
+    """Devuelve explosiones (Dumps/Pumps rápidos en 1-5m) SOLO cuando BTC tiene dirección clara."""
     btc_reg = _get_cached_btc_regime()
     allowed_dir = btc_reg.get("allowed_alt_dir", "BOTH")
     data = explosion_monitor.poll_once(client, notify=not IS_VERCEL, allowed_dir=allowed_dir)
+    if allowed_dir not in ("LONG", "SHORT"):
+        data["events"] = []
+        data["paused_reason"] = "₿ BTC está en MIXTO: Explosiones en pausa automática para protegerte (usa ⭐ Mejores Señales)."
     data["cloud_mode"] = IS_VERCEL
     return data
 

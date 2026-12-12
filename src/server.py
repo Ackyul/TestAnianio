@@ -438,6 +438,10 @@ def _scan_fast_tf(symbol: str, ticker_map: dict, timeframe: str = "1h") -> Optio
 
         trigger_close_ms = sig.timestamp + tf_ms
         age_mins = max(1, int((time.time() * 1000 - trigger_close_ms) / 60000))
+        # Caducidad estricta en temporalidades rápidas: no mostrar señales viejas en 5m (>25m) ni 15m (>65m)
+        max_age_by_tf = {"5m": 25, "15m": 65, "30m": 150, "1h": 360}
+        if age_mins > max_age_by_tf.get(timeframe, 360):
+            return None
         d["age_minutes"] = age_mins
         d["is_fresh"] = sig.signal_age_bars == 0 and age_mins <= fresh_limit
         tinfo = ticker_map.get(symbol, {})

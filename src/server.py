@@ -52,7 +52,7 @@ client = BinanceClient()
 intel_client = MarketIntelClient()
 explosion_monitor = ExplosionMonitor(is_vercel=IS_VERCEL)
 if not IS_VERCEL:
-    explosion_monitor.start_background_watcher(client, interval_sec=35)
+    explosion_monitor.start_background_watcher(client, interval_sec=25)
 
 
 class AlertsConfigRequest(BaseModel):

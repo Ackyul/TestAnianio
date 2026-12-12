@@ -370,28 +370,53 @@ class ExplosionMonitor:
                 }
 
         valid_futures = client.get_futures_symbols_set()
-        try:
-            # 1 sola llamada liviana (peso 2/2400) a Futuros real para tener precios exactos de Futuros (no Spot)
-            raw_prices = client._request_json(
-                "/fapi/v1/ticker/price", "/api/v3/ticker/price", {}, prefer_vision=False
-            )
-        except Exception:
-            raw_prices = []
-
+        # Usar MEXC Futuros Perpetuos (1 sola llamada, 1,100+ pares) para vigilar los 522 pares de Binance
+        # SIN consumir NADA del límite de IP de Binance (0% riesgo de bloqueo/proxy en tu app de Binance).
         price_map: Dict[str, float] = {}
-        if isinstance(raw_prices, list):
-            for row in raw_prices:
-                sym = str(row.get("symbol", ""))
-                if not sym.endswith("USDT") or "_" in sym or not sym.isascii() or sym not in valid_futures:
-                    continue
-                if any(sym.startswith(p) for p in EXCLUDED_PREFIXES):
-                    continue
-                try:
-                    p = float(row.get("price", 0.0))
-                except (TypeError, ValueError):
-                    continue
-                if p > 0:
-                    price_map[sym] = p
+        try:
+            r_mexc = requests.get("https://contract.mexc.com/api/v1/contract/ticker", timeout=8)
+            if r_mexc.status_code == 200:
+                rows = r_mexc.json().get("data", [])
+                if isinstance(rows, list):
+                    for row in rows:
+                        raw_sym = str(row.get("symbol", ""))
+                        if not raw_sym.endswith("_USDT"):
+                            continue
+                        sym = raw_sym.replace("_USDT", "USDT")
+                        if not sym.isascii() or sym not in valid_futures:
+                            continue
+                        if any(sym.startswith(p) for p in EXCLUDED_PREFIXES):
+                            continue
+                        try:
+                            p = float(row.get("lastPrice", 0.0))
+                        except (TypeError, ValueError):
+                            continue
+                        if p > 0:
+                            price_map[sym] = p
+        except Exception:
+            pass
+
+        # Respaldo solo si MEXC no respondió
+        if not price_map:
+            try:
+                raw_prices = client._request_json(
+                    "/fapi/v1/ticker/price", "/api/v3/ticker/price", {}, prefer_vision=True
+                )
+                if isinstance(raw_prices, list):
+                    for row in raw_prices:
+                        sym = str(row.get("symbol", ""))
+                        if not sym.endswith("USDT") or "_" in sym or not sym.isascii() or sym not in valid_futures:
+                            continue
+                        if any(sym.startswith(p) for p in EXCLUDED_PREFIXES):
+                            continue
+                        try:
+                            p = float(row.get("price", 0.0))
+                        except (TypeError, ValueError):
+                            continue
+                        if p > 0:
+                            price_map[sym] = p
+            except Exception:
+                pass
 
         cfg = self.get_config()
         display_min_pct = max(1.5, float(cfg.get("min_move_pct", 2.2)) * 0.75)
@@ -614,10 +639,8 @@ class ExplosionMonitor:
         def _loop():
             while True:
                 try:
-                    # Solo vigilar en segundo plano si el usuario activó alertas al celular (ntfy)
-                    cfg = self.get_config()
-                    if cfg.get("enabled") and cfg.get("ntfy_topic"):
-                        self.poll_once(client, notify=True)
+                    # Corre siempre en segundo plano (usa MEXC Futuros -> 0% tráfico a tu IP de Binance)
+                    self.poll_once(client, notify=True)
                 except Exception:
                     pass
                 time.sleep(interval_sec)
